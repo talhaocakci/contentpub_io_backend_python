@@ -1,0 +1,96 @@
+# S3 Outputs - Public Bucket
+output "s3_public_bucket_name" {
+  description = "Name of the public S3 bucket"
+  value       = module.s3_public.bucket_name
+}
+
+output "s3_public_bucket_arn" {
+  description = "ARN of the public S3 bucket"
+  value       = module.s3_public.bucket_arn
+}
+
+output "s3_public_bucket_domain" {
+  description = "Domain name of the public S3 bucket"
+  value       = module.s3_public.bucket_domain_name
+}
+
+# S3 Outputs - Private Bucket
+output "s3_private_bucket_name" {
+  description = "Name of the private S3 bucket"
+  value       = module.s3_private.bucket_name
+}
+
+output "s3_private_bucket_arn" {
+  description = "ARN of the private S3 bucket"
+  value       = module.s3_private.bucket_arn
+}
+
+# Cognito Outputs
+output "cognito_user_pool_id" {
+  description = "ID of the Cognito user pool"
+  value       = module.cognito.user_pool_id
+}
+
+output "cognito_web_client_id" {
+  description = "ID of the Cognito web client"
+  value       = module.cognito.web_client_id
+}
+
+output "cognito_mobile_client_id" {
+  description = "ID of the Cognito mobile client"
+  value       = module.cognito.mobile_client_id
+}
+
+output "cognito_user_pool_endpoint" {
+  description = "Endpoint of the Cognito user pool"
+  value       = module.cognito.user_pool_endpoint
+}
+
+# API Gateway REST Outputs
+output "rest_api_endpoint" {
+  description = "REST API Gateway endpoint URL"
+  value       = module.api_gateway_rest.api_endpoint
+}
+
+output "rest_api_id" {
+  description = "REST API Gateway ID"
+  value       = module.api_gateway_rest.api_id
+}
+
+# API Gateway HTTP Outputs
+output "http_api_endpoint" {
+  description = "HTTP API Gateway endpoint URL"
+  value       = module.api_gateway_http.api_endpoint
+}
+
+output "http_api_id" {
+  description = "HTTP API Gateway ID"
+  value       = module.api_gateway_http.api_id
+}
+
+# Lambda Outputs
+output "lambda_layer_arn" {
+  description = "ARN of the shared Lambda layer"
+  value       = module.lambda_layer.layer_arn
+}
+
+output "example_lambda_function_name" {
+  description = "Name of the example Lambda function"
+  value       = module.example_lambda.function_name
+}
+
+output "example_lambda_function_arn" {
+  description = "ARN of the example Lambda function"
+  value       = module.example_lambda.function_arn
+}
+
+output "signed_url_lambda_function_name" {
+  description = "Name of the signed URL Lambda function"
+  value       = module.signed_url_lambda.function_name
+}
+
+output "signed_url_lambda_function_arn" {
+  description = "ARN of the signed URL Lambda function"
+  value       = module.signed_url_lambda.function_arn
+}
+

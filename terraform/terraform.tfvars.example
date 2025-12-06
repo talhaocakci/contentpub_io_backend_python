@@ -1,0 +1,26 @@
+# AWS Configuration
+aws_region = "us-east-1"
+
+# Project Configuration
+project_name = "contentpub"
+environment  = "dev"
+
+# S3 Configuration
+# Base name for buckets - will create {name}-public and {name}-private buckets
+s3_bucket_name            = "contentpub-storage-dev-unique-id"
+enable_s3_versioning      = true
+signed_url_expiry_seconds = 3600  # 1 hour default
+
+# Cognito Configuration
+cognito_user_pool_name          = "contentpub-users"
+cognito_password_minimum_length = 8
+
+# API Gateway Configuration
+api_name       = "contentpub-api"
+api_stage_name = "v1"
+
+# Lambda Configuration
+lambda_runtime     = "python3.11"
+lambda_memory_size = 256
+lambda_timeout     = 30
+

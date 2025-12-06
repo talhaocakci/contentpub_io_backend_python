@@ -1,0 +1,24 @@
+# Shared dependencies for Lambda functions
+# These packages will be bundled into a Lambda Layer
+
+# AWS SDK (optional - already included in Lambda runtime, but pin version for consistency)
+boto3>=1.34.0
+
+# HTTP requests
+requests>=2.31.0
+
+# JSON schema validation
+jsonschema>=4.21.0
+
+# Date/time utilities
+python-dateutil>=2.8.2
+
+# Environment variable management
+python-dotenv>=1.0.0
+
+# Data validation with Pydantic
+pydantic>=2.5.0
+
+# AWS Lambda Powertools (optional - great for observability)
+# aws-lambda-powertools>=2.31.0
+
