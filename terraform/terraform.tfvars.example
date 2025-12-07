@@ -24,3 +24,16 @@ lambda_runtime     = "python3.11"
 lambda_memory_size = 256
 lambda_timeout     = 30
 
+# VPC Configuration
+vpc_cidr           = "10.0.0.0/16"
+enable_nat_gateway = true  # Required for Lambda to access internet from private subnets
+
+# Aurora Database Configuration
+database_name                = "contentpub"
+database_master_username     = "postgres"
+aurora_min_capacity          = 0.5   # Minimum ACU (cost-effective)
+aurora_max_capacity          = 4     # Scale up to 4 ACUs under load
+aurora_backup_retention_days = 7
+aurora_deletion_protection   = false # Set to true for production
+create_rds_proxy             = true  # Recommended for Lambda
+

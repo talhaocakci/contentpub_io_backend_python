@@ -33,6 +33,13 @@ resource "aws_iam_role_policy_attachment" "lambda_basic_execution" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
 }
 
+# VPC Access policy (required for Lambda functions in VPC)
+resource "aws_iam_role_policy_attachment" "lambda_vpc_execution" {
+  count      = var.vpc_config != null ? 1 : 0
+  role       = aws_iam_role.lambda_execution_role.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+}
+
 # Additional IAM policy for Lambda (if needed)
 resource "aws_iam_role_policy" "lambda_additional_policy" {
   count = var.attach_additional_policy ? 1 : 0

@@ -1,47 +1,59 @@
 #!/bin/bash
-# Build all Lambda handlers
-#
-# This script zips each Lambda handler for deployment.
-# The Terraform Lambda module handles this automatically using archive_file,
-# but this script is useful for local testing or CI/CD pipelines.
-#
-# Usage: ./scripts/build_all_handlers.sh
+# Build all Lambda handlers for deployment
 
 set -e
 
-# Configuration
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 HANDLERS_DIR="$PROJECT_ROOT/lambdas/handlers"
-OUTPUT_DIR="$PROJECT_ROOT/lambdas/dist"
 
-# Colors for output
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-NC='\033[0m' # No Color
+echo "Building Lambda handlers..."
 
-echo -e "${GREEN}Building Lambda Handlers${NC}"
-echo "======================================"
+# List of handlers to build
+HANDLERS=(
+    "signed_url"
+    "products"
+    "courses"
+    "contents"
+    "memberships"
+    "coupons"
+    "purchases"
+    "user"
+)
 
-# Create output directory
-mkdir -p "$OUTPUT_DIR"
+# Copy shared module to each handler for packaging
+SHARED_DIR="$HANDLERS_DIR/shared"
 
-# Build each handler
-for handler_dir in "$HANDLERS_DIR"/*/; do
-    if [ -d "$handler_dir" ]; then
-        handler_name=$(basename "$handler_dir")
-        output_file="$OUTPUT_DIR/${handler_name}.zip"
+for handler in "${HANDLERS[@]}"; do
+    handler_path="$HANDLERS_DIR/$handler"
+    
+    if [ -d "$handler_path" ]; then
+        echo "Processing $handler..."
         
-        echo -e "${YELLOW}Building: $handler_name${NC}"
+        # Clean up any existing shared copy
+        rm -rf "$handler_path/shared"
         
-        # Create zip file
-        cd "$handler_dir"
-        zip -r "$output_file" . -x "*.pyc" -x "__pycache__/*" -q
+        # Copy shared module (except __pycache__)
+        if [ -d "$SHARED_DIR" ]; then
+            cp -r "$SHARED_DIR" "$handler_path/"
+            find "$handler_path/shared" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+        fi
         
-        echo "  Output: $output_file"
+        # Clean up any pycache in the handler
+        find "$handler_path" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
+        
+        echo "  ✓ $handler ready"
+    else
+        echo "  ⚠ Handler directory not found: $handler_path"
     fi
 done
 
+# Build the Lambda layer
 echo ""
-echo -e "${GREEN}All handlers built successfully!${NC}"
+echo "Building Lambda layer..."
+"$SCRIPT_DIR/build_layer.sh"
 
+echo ""
+echo "All handlers built successfully!"
+echo ""
+echo "To deploy, run: cd terraform && terraform apply"

@@ -79,3 +79,59 @@ variable "lambda_timeout" {
   default     = 30
 }
 
+# VPC Configuration
+variable "vpc_cidr" {
+  description = "CIDR block for VPC"
+  type        = string
+  default     = "10.0.0.0/16"
+}
+
+variable "enable_nat_gateway" {
+  description = "Enable NAT Gateway for private subnets (required for Lambda to access internet)"
+  type        = bool
+  default     = true
+}
+
+# Aurora Database Configuration
+variable "database_name" {
+  description = "Name of the default database"
+  type        = string
+  default     = "contentpub"
+}
+
+variable "database_master_username" {
+  description = "Master username for the database"
+  type        = string
+  default     = "postgres"
+}
+
+variable "aurora_min_capacity" {
+  description = "Minimum ACU capacity for Aurora Serverless v2 (0.5 = minimum)"
+  type        = number
+  default     = 0.5
+}
+
+variable "aurora_max_capacity" {
+  description = "Maximum ACU capacity for Aurora Serverless v2"
+  type        = number
+  default     = 4
+}
+
+variable "aurora_backup_retention_days" {
+  description = "Number of days to retain Aurora backups"
+  type        = number
+  default     = 7
+}
+
+variable "aurora_deletion_protection" {
+  description = "Enable deletion protection for Aurora cluster"
+  type        = bool
+  default     = true
+}
+
+variable "create_rds_proxy" {
+  description = "Create RDS Proxy for Lambda connection pooling"
+  type        = bool
+  default     = true
+}
+

@@ -19,6 +19,9 @@ python-dotenv>=1.0.0
 # Data validation with Pydantic
 pydantic>=2.5.0
 
+# PostgreSQL database driver
+psycopg2-binary>=2.9.9
+
 # AWS Lambda Powertools (optional - great for observability)
 # aws-lambda-powertools>=2.31.0
 

@@ -74,16 +74,6 @@ output "lambda_layer_arn" {
   value       = module.lambda_layer.layer_arn
 }
 
-output "example_lambda_function_name" {
-  description = "Name of the example Lambda function"
-  value       = module.example_lambda.function_name
-}
-
-output "example_lambda_function_arn" {
-  description = "ARN of the example Lambda function"
-  value       = module.example_lambda.function_arn
-}
-
 output "signed_url_lambda_function_name" {
   description = "Name of the signed URL Lambda function"
   value       = module.signed_url_lambda.function_name
@@ -92,5 +82,88 @@ output "signed_url_lambda_function_name" {
 output "signed_url_lambda_function_arn" {
   description = "ARN of the signed URL Lambda function"
   value       = module.signed_url_lambda.function_arn
+}
+
+# CRUD Lambda Functions
+output "products_lambda_function_name" {
+  description = "Name of the products Lambda function"
+  value       = module.products_lambda.function_name
+}
+
+output "courses_lambda_function_name" {
+  description = "Name of the courses Lambda function"
+  value       = module.courses_lambda.function_name
+}
+
+output "contents_lambda_function_name" {
+  description = "Name of the contents Lambda function"
+  value       = module.contents_lambda.function_name
+}
+
+output "memberships_lambda_function_name" {
+  description = "Name of the memberships Lambda function"
+  value       = module.memberships_lambda.function_name
+}
+
+output "coupons_lambda_function_name" {
+  description = "Name of the coupons Lambda function"
+  value       = module.coupons_lambda.function_name
+}
+
+output "purchases_lambda_function_name" {
+  description = "Name of the purchases Lambda function"
+  value       = module.purchases_lambda.function_name
+}
+
+output "user_lambda_function_name" {
+  description = "Name of the user Lambda function"
+  value       = module.user_lambda.function_name
+}
+
+# VPC Outputs
+output "vpc_id" {
+  description = "ID of the VPC"
+  value       = module.vpc.vpc_id
+}
+
+output "private_subnet_ids" {
+  description = "IDs of private subnets"
+  value       = module.vpc.private_subnet_ids
+}
+
+output "public_subnet_ids" {
+  description = "IDs of public subnets"
+  value       = module.vpc.public_subnet_ids
+}
+
+# Aurora Database Outputs
+output "aurora_cluster_endpoint" {
+  description = "Writer endpoint for Aurora cluster"
+  value       = module.aurora.cluster_endpoint
+}
+
+output "aurora_cluster_reader_endpoint" {
+  description = "Reader endpoint for Aurora cluster"
+  value       = module.aurora.cluster_reader_endpoint
+}
+
+output "aurora_database_name" {
+  description = "Name of the database"
+  value       = module.aurora.database_name
+}
+
+output "aurora_credentials_secret_arn" {
+  description = "ARN of Secrets Manager secret containing database credentials"
+  value       = module.aurora.credentials_secret_arn
+}
+
+output "aurora_proxy_endpoint" {
+  description = "RDS Proxy endpoint (use this for Lambda connections)"
+  value       = module.aurora.proxy_endpoint
+}
+
+output "lambda_db_security_group_id" {
+  description = "Security group ID for Lambda functions accessing the database"
+  value       = aws_security_group.lambda_db.id
 }
 
