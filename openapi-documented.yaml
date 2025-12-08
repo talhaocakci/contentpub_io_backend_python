@@ -1,0 +1,2664 @@
+openapi: 3.0.3
+info:
+  title: ContentPub API
+  description: |
+    ContentPub is a digital content and membership management platform.
+    
+    ## Authentication
+    Most endpoints require authentication via Cognito JWT tokens. Include the token in the Authorization header:
+    ```
+    Authorization: Bearer <your_id_token>
+    ```
+    
+    ## Response Format
+    All responses follow a consistent format:
+    - Success: `{"success": true, "data": {...}, "message": "..."}`
+    - Error: `{"success": false, "error": "...", "errors": [...]}`
+    
+    ## Pagination
+    List endpoints support pagination via query parameters:
+    - `page`: Page number (default: 1)
+    - `page_size`: Items per page (default: 20, max: 100)
+  version: 1.0.0
+  contact:
+    name: ContentPub Support
+
+servers:
+  - url: https://o1zz34mm18.execute-api.us-east-1.amazonaws.com/v1
+    description: Production API
+
+tags:
+  - name: Products
+    description: Product management (digital goods bundles)
+  - name: Courses
+    description: Course management with curriculum
+  - name: Contents
+    description: Content items (files, videos, text, etc.)
+  - name: Memberships
+    description: Subscription membership plans
+  - name: Coupons
+    description: Discount coupon management
+  - name: Purchases
+    description: Purchase transactions
+  - name: User
+    description: User-specific endpoints (requires authentication)
+  - name: Signed URL
+    description: S3 signed URL generation
+  - name: Admin
+    description: Admin-only endpoints
+
+security:
+  - CognitoAuth: []
+
+paths:
+  # ==================== PRODUCTS ====================
+  /products:
+    get:
+      tags: [Products]
+      summary: List products
+      description: Returns a paginated list of published products with their prices.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+        - name: status
+          in: query
+          description: Filter by product status
+          required: false
+          schema:
+            type: string
+            enum: [published, draft, archived]
+            default: published
+      responses:
+        '200':
+          description: Paginated list of products
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PaginatedProducts'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /products/{id}:
+    get:
+      tags: [Products]
+      summary: Get product details
+      description: Returns a single product with all prices and contents.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Product details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ProductDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /admin/products:
+    post:
+      tags: [Admin, Products]
+      summary: Create product
+      description: Creates a new product. Requires admin privileges.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductCreate'
+      responses:
+        '201':
+          description: Product created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /admin/products/{id}:
+    get:
+      tags: [Admin, Products]
+      summary: Get product (admin)
+      description: Get product details for admin editing.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Product details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ProductDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Admin, Products]
+      summary: Update product
+      description: Updates an existing product. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductUpdate'
+      responses:
+        '200':
+          description: Product updated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Product'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+    delete:
+      tags: [Admin, Products]
+      summary: Delete product
+      description: Deletes a product. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Product deleted
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      message:
+                        type: string
+                        example: Product deleted successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  # ==================== COURSES ====================
+  /courses:
+    get:
+      tags: [Courses]
+      summary: List courses
+      description: Returns a paginated list of courses with curriculum count.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+        - name: difficulty
+          in: query
+          description: Filter by difficulty level
+          required: false
+          schema:
+            type: string
+            enum: [beginner, intermediate, advanced]
+      responses:
+        '200':
+          description: Paginated list of courses
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PaginatedCourses'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /courses/{id}:
+    get:
+      tags: [Courses]
+      summary: Get course with curriculum
+      description: Returns a course with full curriculum grouped by sections.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Course details with curriculum
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CourseDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /admin/courses:
+    post:
+      tags: [Admin, Courses]
+      summary: Create course
+      description: Creates a new course. Requires admin privileges.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CourseCreate'
+      responses:
+        '201':
+          description: Course created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Course'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /admin/courses/{id}:
+    get:
+      tags: [Admin, Courses]
+      summary: Get course (admin)
+      description: Get course details for admin editing.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Course details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CourseDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Admin, Courses]
+      summary: Update course
+      description: Updates an existing course. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CourseUpdate'
+      responses:
+        '200':
+          description: Course updated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CourseDetail'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+    delete:
+      tags: [Admin, Courses]
+      summary: Delete course
+      description: Deletes a course. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Course deleted
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      message:
+                        type: string
+                        example: Course deleted successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ==================== CONTENTS ====================
+  /contents:
+    get:
+      tags: [Contents]
+      summary: List contents
+      description: Returns a paginated list of content items.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+        - name: type
+          in: query
+          description: Filter by content type
+          required: false
+          schema:
+            type: string
+            enum: [file, url, text, video, audio, course]
+        - name: product_id
+          in: query
+          description: Filter by product ID
+          required: false
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Paginated list of contents
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PaginatedContents'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /contents/{id}:
+    get:
+      tags: [Contents]
+      summary: Get content details
+      description: Returns a single content item.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Content details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Content'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /admin/contents:
+    post:
+      tags: [Admin, Contents]
+      summary: Create content
+      description: Creates a new content item. Requires admin privileges.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContentCreate'
+      responses:
+        '201':
+          description: Content created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Content'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /admin/contents/{id}:
+    get:
+      tags: [Admin, Contents]
+      summary: Get content (admin)
+      description: Get content details for admin editing.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Content details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Content'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Admin, Contents]
+      summary: Update content
+      description: Updates an existing content item. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ContentUpdate'
+      responses:
+        '200':
+          description: Content updated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Content'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+    delete:
+      tags: [Admin, Contents]
+      summary: Delete content
+      description: Deletes a content item. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Content deleted
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      message:
+                        type: string
+                        example: Content deleted successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ==================== MEMBERSHIPS ====================
+  /memberships:
+    get:
+      tags: [Memberships]
+      summary: List memberships
+      description: Returns all active membership plans with prices.
+      security: []
+      parameters:
+        - name: status
+          in: query
+          description: Filter by membership status
+          required: false
+          schema:
+            type: string
+            enum: [active, inactive]
+            default: active
+      responses:
+        '200':
+          description: List of memberships
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/MembershipList'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /memberships/{id}:
+    get:
+      tags: [Memberships]
+      summary: Get membership details
+      description: Returns a membership with prices and included products.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Membership details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MembershipDetail'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /admin/memberships:
+    post:
+      tags: [Admin, Memberships]
+      summary: Create membership
+      description: Creates a new membership plan. Requires admin privileges.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MembershipCreate'
+      responses:
+        '201':
+          description: Membership created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Membership'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /admin/memberships/{id}:
+    get:
+      tags: [Admin, Memberships]
+      summary: Get membership (admin)
+      description: Get membership details for admin editing.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Membership details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MembershipDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Admin, Memberships]
+      summary: Update membership
+      description: Updates an existing membership. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MembershipUpdate'
+      responses:
+        '200':
+          description: Membership updated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/MembershipDetail'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+    delete:
+      tags: [Admin, Memberships]
+      summary: Delete membership
+      description: Deletes a membership. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Membership deleted
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      message:
+                        type: string
+                        example: Membership deleted successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ==================== COUPONS ====================
+  /coupons/{code}:
+    get:
+      tags: [Coupons]
+      summary: Validate coupon code
+      description: Validates a coupon code and returns discount details if valid.
+      security: []
+      parameters:
+        - name: code
+          in: path
+          required: true
+          description: Coupon code to validate
+          schema:
+            type: string
+            example: SUMMER20
+      responses:
+        '200':
+          description: Coupon validation result
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/CouponValidation'
+        '400':
+          description: Coupon is invalid, expired, or usage limit reached
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /admin/coupons:
+    get:
+      tags: [Admin, Coupons]
+      summary: List all coupons
+      description: Returns a paginated list of all coupons. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+      responses:
+        '200':
+          description: Paginated list of coupons
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PaginatedCoupons'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+    post:
+      tags: [Admin, Coupons]
+      summary: Create coupon
+      description: Creates a new coupon. Requires admin privileges.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CouponCreate'
+      responses:
+        '201':
+          description: Coupon created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Coupon'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /admin/coupons/{id}:
+    get:
+      tags: [Admin, Coupons]
+      summary: Get coupon (admin)
+      description: Get coupon details for admin editing.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Coupon details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Coupon'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    put:
+      tags: [Admin, Coupons]
+      summary: Update coupon
+      description: Updates an existing coupon. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CouponUpdate'
+      responses:
+        '200':
+          description: Coupon updated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Coupon'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+    delete:
+      tags: [Admin, Coupons]
+      summary: Delete coupon
+      description: Deletes a coupon. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Coupon deleted
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      message:
+                        type: string
+                        example: Coupon deleted successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ==================== PURCHASES ====================
+  /admin/purchases:
+    get:
+      tags: [Admin, Purchases]
+      summary: List all purchases
+      description: Returns a paginated list of all purchases. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+        - name: user_id
+          in: query
+          description: Filter by user ID
+          required: false
+          schema:
+            type: string
+        - name: status
+          in: query
+          description: Filter by purchase status
+          required: false
+          schema:
+            type: string
+            enum: [pending, completed, refunded, cancelled]
+      responses:
+        '200':
+          description: Paginated list of purchases
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PaginatedPurchases'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+    post:
+      tags: [Admin, Purchases]
+      summary: Create purchase (admin)
+      description: Creates a purchase on behalf of a user. Requires admin privileges.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PurchaseCreate'
+      responses:
+        '201':
+          description: Purchase created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Purchase'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /admin/purchases/{id}:
+    get:
+      tags: [Admin, Purchases]
+      summary: Get purchase details (admin)
+      description: Returns purchase details. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Purchase details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PurchaseDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+    put:
+      tags: [Admin, Purchases]
+      summary: Update purchase status
+      description: Updates a purchase status. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status:
+                  type: string
+                  enum: [pending, completed, refunded, cancelled]
+      responses:
+        '200':
+          description: Purchase updated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Purchase'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+    delete:
+      tags: [Admin, Purchases]
+      summary: Delete purchase
+      description: Deletes a purchase record. Requires admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Purchase deleted
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      message:
+                        type: string
+                        example: Purchase deleted successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ==================== USER ENDPOINTS ====================
+  /user/purchases:
+    get:
+      tags: [User]
+      summary: Get user's purchases
+      description: Returns the authenticated user's purchase history.
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - $ref: '#/components/parameters/PageSizeParam'
+      responses:
+        '200':
+          description: User's purchase history
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PaginatedUserPurchases'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /user/memberships:
+    get:
+      tags: [User]
+      summary: Get user's active memberships
+      description: Returns the authenticated user's active membership subscriptions.
+      responses:
+        '200':
+          description: User's active memberships
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/UserMembership'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /user/access/{id}:
+    get:
+      tags: [User]
+      summary: Check content access
+      description: Checks if the authenticated user has access to specific content.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Content ID to check access for
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Access check result
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/UserAccess'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /user/progress:
+    get:
+      tags: [User]
+      summary: Get all content progress
+      description: Returns the authenticated user's progress on all content.
+      parameters:
+        - $ref: '#/components/parameters/PageParam'
+        - name: page_size
+          in: query
+          required: false
+          schema:
+            type: integer
+            default: 50
+            maximum: 100
+      responses:
+        '200':
+          description: User's content progress
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/PaginatedProgress'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /user/progress/{id}:
+    get:
+      tags: [User]
+      summary: Get content progress
+      description: Returns the authenticated user's progress on specific content.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Content ID
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Content progress
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/UserProgress'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+    put:
+      tags: [User]
+      summary: Update content progress
+      description: Updates the authenticated user's progress on specific content.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Content ID
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProgressUpdate'
+      responses:
+        '200':
+          description: Progress updated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/UserProgress'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  # ==================== SIGNED URL ====================
+  /signed-url:
+    get:
+      tags: [Signed URL]
+      summary: Generate S3 signed URL
+      description: |
+        Generates a pre-signed URL for uploading or downloading files from S3.
+        
+        **Download Example:**
+        ```bash
+        curl "https://api.example.com/v1/signed-url?bucket=private&folder=docs&object_name=file.pdf&operation=get" \
+          -H "Authorization: Bearer YOUR_TOKEN"
+        ```
+        
+        **Upload Example:**
+        ```bash
+        curl "https://api.example.com/v1/signed-url?bucket=private&folder=uploads&object_name=image.jpg&operation=put&content_type=image/jpeg" \
+          -H "Authorization: Bearer YOUR_TOKEN"
+        ```
+      parameters:
+        - name: bucket
+          in: query
+          required: true
+          description: Bucket type
+          schema:
+            type: string
+            enum: [public, private]
+        - name: folder
+          in: query
+          required: false
+          description: Folder path within the bucket
+          schema:
+            type: string
+            example: users/123/documents
+        - name: object_name
+          in: query
+          required: true
+          description: Name of the file
+          schema:
+            type: string
+            example: report.pdf
+        - name: operation
+          in: query
+          required: false
+          description: Type of operation
+          schema:
+            type: string
+            enum: [get, put]
+            default: get
+        - name: expiry
+          in: query
+          required: false
+          description: URL expiration time in seconds (max 7 days)
+          schema:
+            type: integer
+            default: 3600
+            maximum: 604800
+        - name: content_type
+          in: query
+          required: false
+          description: Content-Type for PUT operations
+          schema:
+            type: string
+            example: image/jpeg
+      responses:
+        '200':
+          description: Signed URL generated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignedUrlResponse'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+components:
+  securitySchemes:
+    CognitoAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: Cognito ID token
+
+  parameters:
+    IdParam:
+      name: id
+      in: path
+      required: true
+      description: Resource UUID
+      schema:
+        type: string
+        format: uuid
+
+    PageParam:
+      name: page
+      in: query
+      required: false
+      description: Page number
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+
+    PageSizeParam:
+      name: page_size
+      in: query
+      required: false
+      description: Number of items per page
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+
+  responses:
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            error: "Resource not found"
+
+    Unauthorized:
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            error: "Unauthorized"
+
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            error: "Admin privileges required"
+
+    ValidationError:
+      description: Validation failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            error: "Validation failed"
+            errors:
+              - "name is required"
+              - "slug is required"
+
+    Conflict:
+      description: Resource already exists
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            error: "Resource with this slug already exists"
+
+    ServerError:
+      description: Internal server error
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+          example:
+            success: false
+            error: "Internal server error"
+
+  schemas:
+    # ==================== COMMON ====================
+    SuccessResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: true
+        message:
+          type: string
+          description: Optional success message
+      required:
+        - success
+
+    ErrorResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          type: string
+          description: Error message
+        errors:
+          type: array
+          items:
+            type: string
+          description: List of validation errors (optional)
+      required:
+        - success
+        - error
+
+    Pagination:
+      type: object
+      properties:
+        page:
+          type: integer
+          example: 1
+        page_size:
+          type: integer
+          example: 20
+        total_items:
+          type: integer
+          example: 150
+        total_pages:
+          type: integer
+          example: 8
+        has_next:
+          type: boolean
+          example: true
+        has_prev:
+          type: boolean
+          example: false
+      required:
+        - page
+        - page_size
+        - total_items
+        - total_pages
+        - has_next
+        - has_prev
+
+    # ==================== PRICE ====================
+    Price:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: Monthly
+        amount:
+          type: number
+          format: float
+          example: 29.99
+        currency:
+          type: string
+          example: USD
+        billing_period:
+          type: string
+          enum: [one_time, monthly, annual, lifetime]
+        is_default:
+          type: boolean
+      required:
+        - id
+        - amount
+        - currency
+        - billing_period
+
+    PriceCreate:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Price tier name (optional)
+          example: Monthly
+        amount:
+          type: number
+          format: float
+          description: Price amount (optional, default 0)
+          example: 29.99
+        currency:
+          type: string
+          description: Currency code (optional, default USD)
+          example: USD
+        billing_period:
+          type: string
+          description: Billing period (optional, default one_time for products, monthly for memberships)
+          enum: [one_time, monthly, annual, lifetime]
+        is_default:
+          type: boolean
+          description: Is this the default price? (optional, default false)
+
+    # ==================== PRODUCTS ====================
+    Product:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: Complete Python Course Bundle
+        slug:
+          type: string
+          example: python-bundle
+        description:
+          type: string
+          nullable: true
+        thumbnail_url:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [draft, published, archived]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - name
+        - slug
+        - status
+        - created_at
+
+    ProductList:
+      allOf:
+        - $ref: '#/components/schemas/Product'
+        - type: object
+          properties:
+            prices:
+              type: array
+              items:
+                $ref: '#/components/schemas/Price'
+              nullable: true
+
+    ProductDetail:
+      allOf:
+        - $ref: '#/components/schemas/Product'
+        - type: object
+          properties:
+            prices:
+              type: array
+              items:
+                $ref: '#/components/schemas/Price'
+              nullable: true
+            contents:
+              type: array
+              items:
+                $ref: '#/components/schemas/ContentSummary'
+              nullable: true
+
+    ProductCreate:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Product name (required)
+          example: Complete Python Course Bundle
+        slug:
+          type: string
+          description: URL-friendly slug (required, must be unique)
+          example: python-bundle
+        description:
+          type: string
+          description: Product description (optional)
+        thumbnail_url:
+          type: string
+          description: Thumbnail image URL (optional)
+        status:
+          type: string
+          description: Product status (optional, default draft)
+          enum: [draft, published, archived]
+          default: draft
+        prices:
+          type: array
+          description: Price tiers (optional)
+          items:
+            $ref: '#/components/schemas/PriceCreate'
+      required:
+        - name
+        - slug
+
+    ProductUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Product name (optional)
+        slug:
+          type: string
+          description: URL-friendly slug (optional, must be unique)
+        description:
+          type: string
+          description: Product description (optional)
+        thumbnail_url:
+          type: string
+          description: Thumbnail image URL (optional)
+        status:
+          type: string
+          description: Product status (optional)
+          enum: [draft, published, archived]
+
+    PaginatedProducts:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ProductList'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+      required:
+        - items
+        - pagination
+
+    # ==================== COURSES ====================
+    Course:
+      type: object
+      properties:
+        course_id:
+          type: string
+          format: uuid
+        content_id:
+          type: string
+          format: uuid
+        title:
+          type: string
+          example: Python for Beginners
+        description:
+          type: string
+          nullable: true
+        thumbnail_url:
+          type: string
+          nullable: true
+        duration_minutes:
+          type: integer
+          example: 480
+        difficulty:
+          type: string
+          enum: [beginner, intermediate, advanced]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - course_id
+        - content_id
+        - title
+        - difficulty
+        - created_at
+
+    CourseList:
+      allOf:
+        - $ref: '#/components/schemas/Course'
+        - type: object
+          properties:
+            curriculum_count:
+              type: integer
+              description: Number of items in curriculum
+              example: 42
+
+    CurriculumItem:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        content_id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [video, audio, file, text, url]
+        title:
+          type: string
+        description:
+          type: string
+          nullable: true
+        thumbnail_url:
+          type: string
+          nullable: true
+        is_preview:
+          type: boolean
+          description: Is this item available for preview?
+        order_index:
+          type: integer
+        metadata:
+          type: object
+          nullable: true
+
+    CurriculumSection:
+      type: object
+      properties:
+        section:
+          type: string
+          example: Introduction
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CurriculumItem'
+
+    CourseDetail:
+      allOf:
+        - $ref: '#/components/schemas/Course'
+        - type: object
+          properties:
+            metadata:
+              type: object
+              nullable: true
+            curriculum:
+              type: array
+              items:
+                $ref: '#/components/schemas/CurriculumSection'
+            total_items:
+              type: integer
+              example: 42
+
+    CourseCreate:
+      type: object
+      properties:
+        title:
+          type: string
+          description: Course title (required)
+          example: Python for Beginners
+        description:
+          type: string
+          description: Course description (optional)
+        thumbnail_url:
+          type: string
+          description: Thumbnail image URL (optional)
+        duration_minutes:
+          type: integer
+          description: Total duration in minutes (optional, default 0)
+          example: 480
+        difficulty:
+          type: string
+          description: Difficulty level (optional, default beginner)
+          enum: [beginner, intermediate, advanced]
+          default: beginner
+        product_id:
+          type: string
+          format: uuid
+          description: Associated product ID (optional)
+        metadata:
+          type: object
+          description: Additional metadata (optional)
+      required:
+        - title
+
+    CourseUpdate:
+      type: object
+      properties:
+        title:
+          type: string
+          description: Course title (optional)
+        description:
+          type: string
+          description: Course description (optional)
+        thumbnail_url:
+          type: string
+          description: Thumbnail image URL (optional)
+        duration_minutes:
+          type: integer
+          description: Total duration in minutes (optional)
+        difficulty:
+          type: string
+          description: Difficulty level (optional)
+          enum: [beginner, intermediate, advanced]
+
+    PaginatedCourses:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/CourseList'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+      required:
+        - items
+        - pagination
+
+    # ==================== CONTENTS ====================
+    ContentSummary:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [file, url, text, video, audio, course]
+        title:
+          type: string
+        description:
+          type: string
+          nullable: true
+        thumbnail_url:
+          type: string
+          nullable: true
+
+    Content:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [file, url, text, video, audio, course]
+        title:
+          type: string
+          example: Introduction Video
+        description:
+          type: string
+          nullable: true
+        thumbnail_url:
+          type: string
+          nullable: true
+        product_id:
+          type: string
+          format: uuid
+          nullable: true
+        metadata:
+          type: object
+          nullable: true
+          description: Type-specific metadata (e.g., file_url, video_duration)
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - type
+        - title
+        - created_at
+
+    ContentCreate:
+      type: object
+      properties:
+        type:
+          type: string
+          description: Content type (required)
+          enum: [file, url, text, video, audio]
+        title:
+          type: string
+          description: Content title (required)
+          example: Introduction Video
+        description:
+          type: string
+          description: Content description (optional)
+        thumbnail_url:
+          type: string
+          description: Thumbnail image URL (optional)
+        product_id:
+          type: string
+          format: uuid
+          description: Associated product ID (optional)
+        metadata:
+          type: object
+          description: Type-specific metadata (optional)
+          example:
+            file_url: "https://cdn.example.com/files/intro.mp4"
+            duration_seconds: 300
+      required:
+        - type
+        - title
+
+    ContentUpdate:
+      type: object
+      properties:
+        title:
+          type: string
+          description: Content title (optional)
+        description:
+          type: string
+          description: Content description (optional)
+        thumbnail_url:
+          type: string
+          description: Thumbnail image URL (optional)
+        product_id:
+          type: string
+          format: uuid
+          description: Associated product ID (optional)
+        metadata:
+          type: object
+          description: Type-specific metadata (optional)
+
+    PaginatedContents:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Content'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+      required:
+        - items
+        - pagination
+
+    # ==================== MEMBERSHIPS ====================
+    Membership:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+          example: Pro Membership
+        slug:
+          type: string
+          example: pro
+        description:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [active, inactive]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - name
+        - slug
+        - status
+        - created_at
+
+    MembershipList:
+      allOf:
+        - $ref: '#/components/schemas/Membership'
+        - type: object
+          properties:
+            prices:
+              type: array
+              items:
+                $ref: '#/components/schemas/Price'
+              nullable: true
+            product_count:
+              type: integer
+              description: Number of included products
+
+    MembershipDetail:
+      allOf:
+        - $ref: '#/components/schemas/Membership'
+        - type: object
+          properties:
+            prices:
+              type: array
+              items:
+                $ref: '#/components/schemas/Price'
+              nullable: true
+            products:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  name:
+                    type: string
+                  slug:
+                    type: string
+                  description:
+                    type: string
+                    nullable: true
+                  thumbnail_url:
+                    type: string
+                    nullable: true
+              nullable: true
+
+    MembershipCreate:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Membership name (required)
+          example: Pro Membership
+        slug:
+          type: string
+          description: URL-friendly slug (required, must be unique)
+          example: pro
+        description:
+          type: string
+          description: Membership description (optional)
+        status:
+          type: string
+          description: Membership status (optional, default active)
+          enum: [active, inactive]
+          default: active
+        prices:
+          type: array
+          description: Price tiers (optional)
+          items:
+            $ref: '#/components/schemas/PriceCreate'
+        product_ids:
+          type: array
+          description: IDs of products included in this membership (optional)
+          items:
+            type: string
+            format: uuid
+      required:
+        - name
+        - slug
+
+    MembershipUpdate:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Membership name (optional)
+        slug:
+          type: string
+          description: URL-friendly slug (optional, must be unique)
+        description:
+          type: string
+          description: Membership description (optional)
+        status:
+          type: string
+          description: Membership status (optional)
+          enum: [active, inactive]
+        product_ids:
+          type: array
+          description: IDs of products included (replaces existing, optional)
+          items:
+            type: string
+            format: uuid
+
+    # ==================== COUPONS ====================
+    Coupon:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+          example: SUMMER20
+        discount_type:
+          type: string
+          enum: [percentage, fixed]
+        discount_value:
+          type: number
+          format: float
+          example: 20
+          description: Percentage (0-100) or fixed amount
+        max_uses:
+          type: integer
+          nullable: true
+          description: Maximum number of uses (null = unlimited)
+        current_uses:
+          type: integer
+          example: 15
+        valid_from:
+          type: string
+          format: date-time
+          nullable: true
+        valid_until:
+          type: string
+          format: date-time
+          nullable: true
+        applies_to_products:
+          type: boolean
+          description: Can be used for product purchases
+        applies_to_memberships:
+          type: boolean
+          description: Can be used for membership purchases
+        is_active:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - code
+        - discount_type
+        - discount_value
+        - current_uses
+        - applies_to_products
+        - applies_to_memberships
+        - is_active
+        - created_at
+
+    CouponValidation:
+      type: object
+      description: Coupon validation result (only returned for valid coupons)
+      properties:
+        code:
+          type: string
+          example: SUMMER20
+        discount_type:
+          type: string
+          enum: [percentage, fixed]
+        discount_value:
+          type: number
+          format: float
+          example: 20
+        applies_to_products:
+          type: boolean
+        applies_to_memberships:
+          type: boolean
+        valid:
+          type: boolean
+          example: true
+      required:
+        - code
+        - discount_type
+        - discount_value
+        - applies_to_products
+        - applies_to_memberships
+        - valid
+
+    CouponCreate:
+      type: object
+      properties:
+        code:
+          type: string
+          description: Coupon code (required, will be uppercased)
+          example: SUMMER20
+        discount_type:
+          type: string
+          description: Type of discount (required)
+          enum: [percentage, fixed]
+        discount_value:
+          type: number
+          format: float
+          description: Discount value (required)
+          example: 20
+        max_uses:
+          type: integer
+          description: Maximum number of uses (optional, null = unlimited)
+          nullable: true
+        valid_from:
+          type: string
+          format: date-time
+          description: Start date (optional)
+        valid_until:
+          type: string
+          format: date-time
+          description: Expiration date (optional)
+        applies_to_products:
+          type: boolean
+          description: Can be used for products (optional, default true)
+          default: true
+        applies_to_memberships:
+          type: boolean
+          description: Can be used for memberships (optional, default true)
+          default: true
+        is_active:
+          type: boolean
+          description: Is the coupon active (optional, default true)
+          default: true
+      required:
+        - code
+        - discount_type
+        - discount_value
+
+    CouponUpdate:
+      type: object
+      properties:
+        code:
+          type: string
+          description: Coupon code (optional, will be uppercased)
+        discount_type:
+          type: string
+          description: Type of discount (optional)
+          enum: [percentage, fixed]
+        discount_value:
+          type: number
+          format: float
+          description: Discount value (optional)
+        max_uses:
+          type: integer
+          description: Maximum number of uses (optional)
+          nullable: true
+        valid_from:
+          type: string
+          format: date-time
+          description: Start date (optional)
+        valid_until:
+          type: string
+          format: date-time
+          description: Expiration date (optional)
+        applies_to_products:
+          type: boolean
+          description: Can be used for products (optional)
+        applies_to_memberships:
+          type: boolean
+          description: Can be used for memberships (optional)
+        is_active:
+          type: boolean
+          description: Is the coupon active (optional)
+
+    PaginatedCoupons:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Coupon'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+      required:
+        - items
+        - pagination
+
+    # ==================== PURCHASES ====================
+    Purchase:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        user_id:
+          type: string
+        product_id:
+          type: string
+          format: uuid
+          nullable: true
+        membership_id:
+          type: string
+          format: uuid
+          nullable: true
+        coupon_id:
+          type: string
+          format: uuid
+          nullable: true
+        amount:
+          type: number
+          format: float
+          description: Original amount
+        discount_amount:
+          type: number
+          format: float
+          description: Discount applied
+        final_amount:
+          type: number
+          format: float
+          description: Final amount after discount
+        status:
+          type: string
+          enum: [pending, completed, refunded, cancelled]
+        created_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - user_id
+        - amount
+        - discount_amount
+        - final_amount
+        - status
+        - created_at
+
+    PurchaseDetail:
+      allOf:
+        - $ref: '#/components/schemas/Purchase'
+        - type: object
+          properties:
+            product_name:
+              type: string
+              nullable: true
+            membership_name:
+              type: string
+              nullable: true
+            coupon_code:
+              type: string
+              nullable: true
+
+    PurchaseCreate:
+      type: object
+      properties:
+        product_id:
+          type: string
+          format: uuid
+          description: Product to purchase (required if no membership_id)
+        membership_id:
+          type: string
+          format: uuid
+          description: Membership to purchase (required if no product_id)
+        price_id:
+          type: string
+          format: uuid
+          description: Specific price tier (optional, uses default if not specified)
+        coupon_code:
+          type: string
+          description: Coupon code to apply (optional)
+          example: SUMMER20
+        payment_info:
+          type: object
+          description: Payment information (optional)
+          additionalProperties: true
+
+    PaginatedPurchases:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/PurchaseDetail'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+      required:
+        - items
+        - pagination
+
+    # ==================== USER ====================
+    UserPurchase:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        product_id:
+          type: string
+          format: uuid
+          nullable: true
+        membership_id:
+          type: string
+          format: uuid
+          nullable: true
+        amount:
+          type: number
+          format: float
+        discount_amount:
+          type: number
+          format: float
+        final_amount:
+          type: number
+          format: float
+        status:
+          type: string
+          enum: [pending, completed, refunded, cancelled]
+        created_at:
+          type: string
+          format: date-time
+        product_name:
+          type: string
+          nullable: true
+        product_thumbnail:
+          type: string
+          nullable: true
+        membership_name:
+          type: string
+          nullable: true
+        coupon_code:
+          type: string
+          nullable: true
+
+    PaginatedUserPurchases:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/UserPurchase'
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+      required:
+        - items
+        - pagination
+
+    UserMembership:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        membership_id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [active, expired, cancelled]
+        starts_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: Null for lifetime memberships
+        name:
+          type: string
+        slug:
+          type: string
+        description:
+          type: string
+          nullable: true
+        included_products:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                format: uuid
+              name:
+                type: string
+              slug:
+                type: string
+              thumbnail_url:
+                type: string
+                nullable: true
+          nullable: true
+
+    UserAccess:
+      type: object
+      properties:
+        has_access:
+          type: boolean
+          description: Whether the user has access to this content
+        access_type:
+          type: string
+          enum: [purchase, membership]
+          description: How access was granted (only if has_access is true)
+        membership_name:
+          type: string
+          description: Name of membership granting access (only if access_type is membership)
+        content_id:
+          type: string
+          format: uuid
+        content_title:
+          type: string
+        product_id:
+          type: string
+          format: uuid
+          nullable: true
+          description: Product ID (only if has_access is false)
+      required:
+        - has_access
+        - content_id
+        - content_title
+
+    UserProgress:
+      type: object
+      properties:
+        content_id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [file, url, text, video, audio, course]
+        title:
+          type: string
+        progress_percent:
+          type: integer
+          minimum: 0
+          maximum: 100
+          example: 75
+        completed:
+          type: boolean
+        last_position:
+          type: string
+          nullable: true
+          description: Last position in content (e.g., timestamp for video)
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - content_id
+        - progress_percent
+        - completed
+
+    ProgressUpdate:
+      type: object
+      properties:
+        progress_percent:
+          type: integer
+          description: Progress percentage (optional, default 0)
+          minimum: 0
+          maximum: 100
+          example: 75
+        completed:
+          type: boolean
+          description: Whether content is completed (optional, default false)
+        last_position:
+          type: string
+          description: Last position in content (optional)
+          example: "00:15:30"
+
+    PaginatedProgress:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/UserProgress'
+              - type: object
+                properties:
+                  thumbnail_url:
+                    type: string
+                    nullable: true
+        pagination:
+          $ref: '#/components/schemas/Pagination'
+      required:
+        - items
+        - pagination
+
+    # ==================== SIGNED URL ====================
+    SignedUrlResponse:
+      type: object
+      properties:
+        signed_url:
+          type: string
+          format: uri
+          description: Pre-signed S3 URL
+          example: "https://bucket.s3.amazonaws.com/path/file.pdf?X-Amz-..."
+        expires_in:
+          type: integer
+          description: URL expiration time in seconds
+          example: 3600
+        bucket:
+          type: string
+          description: S3 bucket name
+          example: contentpub-storage-dev-private
+        key:
+          type: string
+          description: S3 object key
+          example: users/123/documents/report.pdf
+        operation:
+          type: string
+          enum: [get, put]
+          description: Operation type
+      required:
+        - signed_url
+        - expires_in
+        - bucket
+        - key
+        - operation
+

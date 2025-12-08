@@ -10,6 +10,10 @@ resource "random_password" "master_password" {
   length           = 32
   special          = true
   override_special = "!#$%&*()-_=+[]{}<>:?"
+
+  lifecycle {
+    ignore_changes = all  # Never regenerate password after initial creation
+  }
 }
 
 # Store credentials in Secrets Manager
@@ -149,7 +153,18 @@ resource "aws_rds_cluster" "main" {
 
   enabled_cloudwatch_logs_exports = ["postgresql"]
 
+  # Enable Data API for Query Editor access
+  enable_http_endpoint = true
+
   tags = var.tags
+
+  lifecycle {
+    prevent_destroy = true  # Prevent accidental database deletion
+    ignore_changes = [
+      master_password,      # Don't trigger updates from password changes
+      availability_zones,   # Can cause recreation if AZs change
+    ]
+  }
 }
 
 # Aurora Serverless v2 Instance
@@ -171,6 +186,10 @@ resource "aws_rds_cluster_instance" "main" {
   tags = merge(var.tags, {
     Name = "${var.cluster_name}-instance-${count.index + 1}"
   })
+
+  lifecycle {
+    prevent_destroy = true  # Prevent accidental instance deletion
+  }
 }
 
 # IAM Role for RDS Proxy

@@ -79,18 +79,33 @@ def list_products(event: Dict[str, Any]) -> Dict[str, Any]:
     offset = (page - 1) * page_size
     
     # Filters
-    status = query_params.get("status", "published")
+    admin_user = is_admin(event)
+    
+    # Build query based on user type
+    if admin_user:
+        # Admin: use status filter if provided, otherwise show all
+        status = query_params.get("status")
+        if status:
+            where_clause = "WHERE p.status = %s"
+            count_params = (status,)
+            query_params_list = [status, page_size, offset]
+        else:
+            where_clause = ""
+            count_params = ()
+            query_params_list = [page_size, offset]
+    else:
+        # Regular user: always filter by published, ignore any status param
+        where_clause = "WHERE p.status = %s"
+        count_params = ("published",)
+        query_params_list = ["published", page_size, offset]
     
     # Get total count
-    count_query = """
-        SELECT COUNT(*) as total FROM products
-        WHERE status = %s
-    """
-    count_result = execute_query(count_query, (status,), fetch_one=True)
+    count_query = f"SELECT COUNT(*) as total FROM products p {where_clause}"
+    count_result = execute_query(count_query, count_params, fetch_one=True)
     total = count_result["total"] if count_result else 0
     
     # Get products with their default price
-    query = """
+    query = f"""
         SELECT 
             p.id, p.name, p.slug, p.description, p.thumbnail_url, 
             p.status, p.created_at, p.updated_at,
@@ -107,12 +122,12 @@ def list_products(event: Dict[str, Any]) -> Dict[str, Any]:
                 WHERE pp.product_id = p.id
             ) as prices
         FROM products p
-        WHERE p.status = %s
+        {where_clause}
         ORDER BY p.created_at DESC
         LIMIT %s OFFSET %s
     """
     
-    products = execute_query(query, (status, page_size, offset))
+    products = execute_query(query, tuple(query_params_list))
     
     return paginated_response(products, total, page, page_size)
 
