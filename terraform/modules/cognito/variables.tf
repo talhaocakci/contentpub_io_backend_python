@@ -278,3 +278,10 @@ variable "tags" {
   default     = {}
 }
 
+# Lambda Triggers
+variable "pre_token_generation_lambda_arn" {
+  description = "ARN of Lambda function for Pre Token Generation trigger"
+  type        = string
+  default     = null
+}
+

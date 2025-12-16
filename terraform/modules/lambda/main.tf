@@ -69,6 +69,7 @@ resource "aws_lambda_function" "function" {
   memory_size      = var.memory_size
   timeout          = var.timeout
   layers           = var.layers
+  publish          = var.provisioned_concurrent_executions > 0 # Required for provisioned concurrency
 
   dynamic "environment" {
     for_each = length(var.environment_variables) > 0 ? [1] : []
@@ -111,5 +112,24 @@ resource "aws_lambda_function_url" "function_url" {
       max_age           = cors.value.max_age
     }
   }
+}
+
+# Lambda Alias for provisioned concurrency (optional)
+resource "aws_lambda_alias" "live" {
+  count = var.provisioned_concurrent_executions > 0 ? 1 : 0
+
+  name             = "live"
+  description      = "Live alias for provisioned concurrency"
+  function_name    = aws_lambda_function.function.function_name
+  function_version = aws_lambda_function.function.version
+}
+
+# Provisioned Concurrency (optional - keeps Lambda warm)
+resource "aws_lambda_provisioned_concurrency_config" "provisioned" {
+  count = var.provisioned_concurrent_executions > 0 ? 1 : 0
+
+  function_name                     = aws_lambda_function.function.function_name
+  provisioned_concurrent_executions = var.provisioned_concurrent_executions
+  qualifier                         = aws_lambda_alias.live[0].name
 }
 

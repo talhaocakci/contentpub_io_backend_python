@@ -1,5 +1,9 @@
 """
 Authentication and authorization utilities for Lambda functions.
+
+For application-scoped authorization, use the application module:
+- is_application_admin(event)
+- require_application_admin(handler)
 """
 
 import json
@@ -11,6 +15,31 @@ from typing import Any, Callable, Dict, Optional
 from .response import unauthorized_response, forbidden_response
 
 logger = logging.getLogger()
+
+
+# Re-export application-scoped auth functions for convenience
+def get_application_context_helpers():
+    """Lazy import to avoid circular dependencies."""
+    from .application import (
+        get_application_id,
+        is_application_admin,
+        is_application_editor,
+        has_application_access,
+        require_application,
+        require_application_access,
+        require_application_admin,
+        require_application_editor,
+    )
+    return {
+        'get_application_id': get_application_id,
+        'is_application_admin': is_application_admin,
+        'is_application_editor': is_application_editor,
+        'has_application_access': has_application_access,
+        'require_application': require_application,
+        'require_application_access': require_application_access,
+        'require_application_admin': require_application_admin,
+        'require_application_editor': require_application_editor,
+    }
 
 
 def get_user_from_event(event: Dict[str, Any]) -> Optional[Dict[str, Any]]:

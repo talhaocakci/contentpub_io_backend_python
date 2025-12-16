@@ -37,3 +37,8 @@ aurora_backup_retention_days = 7
 aurora_deletion_protection   = false # Set to true for production
 create_rds_proxy             = true  # Recommended for Lambda
 
+# Stripe Configuration
+# NOTE: Stripe secrets should be in secrets.tfvars (not committed to git)
+# Copy secrets.tfvars.example to secrets.tfvars and fill in your values
+# Then run: terraform apply -var-file="secrets.tfvars"
+stripe_platform_fee_percent = "10"  # Platform fee percentage (not sensitive)

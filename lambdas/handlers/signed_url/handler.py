@@ -4,12 +4,36 @@ Signed URL Lambda Handler
 This Lambda function generates pre-signed URLs for S3 objects.
 It requires authentication via Cognito and validates user permissions.
 
-API Endpoint: GET /signed-url
+API Endpoints:
+- GET /signed-url - Generate signed URL (legacy, folder + object_name based)
+- GET /signed-url/access - Get signed URL by S3 key (requires x-application-id, role check)
+
 Authentication: Required (Cognito JWT token)
 
 Supported operations:
 - get: Generate a pre-signed URL for downloading an object
 - put: Generate a pre-signed URL for uploading an object
+
+=============================================================================
+NEW: ACCESS BY S3 KEY (with application role check)
+=============================================================================
+
+GET /signed-url/access?key=app-id/folder/file.pdf&bucket=private
+Headers:
+  - Authorization: Bearer <token>
+  - x-application-id: <application-uuid>
+
+Access Rules:
+  - owner/admin/editor: Can access any file in the application
+  - viewer/user: DENIED (403 Forbidden)
+
+Response:
+{
+    "signed_url": "https://...",
+    "expires_in": 3600,
+    "key": "app-id/folder/file.pdf",
+    "filename": "file.pdf"
+}
 
 =============================================================================
 EXAMPLE USAGE (GET method with query parameters)
@@ -184,11 +208,19 @@ await fetch(uploadUrl, {
 import json
 import logging
 import os
+import sys
 from typing import Any, Optional
 from urllib.parse import unquote
 
 import boto3
 from botocore.exceptions import ClientError
+
+# Add shared module to path
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from shared.application import get_application_id, get_user_application_role
+from shared.auth import get_user_from_event
+from shared.db import execute_query
 
 # Configure logging
 logger = logging.getLogger()
@@ -207,9 +239,11 @@ def handler(event: dict, context: Any) -> dict:
     """
     Main Lambda handler for generating signed URLs.
 
-    GET /signed-url?bucket=private&folder=docs&object_name=file.pdf&operation=get&expiry=3600
+    Routes:
+    - GET /signed-url/access?key=...&bucket=... - Access by S3 key (role-based)
+    - GET /signed-url?bucket=...&object_name=... - Legacy folder-based access
 
-    Query Parameters:
+    Query Parameters (legacy):
         bucket: "public" | "private" (required)
         folder: "path/to/folder" (optional)
         object_name: "filename.ext" (required)
@@ -226,6 +260,21 @@ def handler(event: dict, context: Any) -> dict:
     }
     """
     logger.info("Received event: %s", json.dumps(event))
+    
+    # Get path to determine which endpoint
+    path = event.get("path") or event.get("rawPath", "")
+    http_method = event.get("httpMethod") or event.get("requestContext", {}).get("http", {}).get("method", "GET")
+    
+    # Handle OPTIONS for CORS
+    if http_method == "OPTIONS":
+        return _create_response(200, {})
+    
+    # Route to access endpoint if:
+    # 1. Path contains /access (HTTP API)
+    # 2. Query param action=access (REST API fallback)
+    params = event.get("queryStringParameters") or {}
+    if "/access" in path or params.get("action") == "access":
+        return handle_access_by_key(event)
 
     try:
         # Verify user is authenticated
@@ -310,6 +359,180 @@ def handler(event: dict, context: Any) -> dict:
     except Exception as e:
         logger.error("Error processing request: %s", str(e), exc_info=True)
         return _create_response(500, {"error": "Internal Server Error", "message": str(e)})
+
+
+def handle_access_by_key(event: dict) -> dict:
+    """
+    Get a pre-signed URL for an S3 object by its key.
+    
+    Requires:
+    - x-application-id header (optional if user is checking content access)
+    - x-content-id header (optional - for purchase-based access)
+    - User must have owner/admin/editor role OR have purchased the content
+    
+    GET /signed-url/access?key=<s3-key>&bucket=private&expiry=3600
+    
+    Headers:
+        x-application-id: Application ID (optional)
+        x-content-id: Content ID to check purchase access (optional)
+    
+    Query Parameters:
+        key: S3 object key (required) - e.g., "app-id/folder/file.pdf"
+        bucket: "public" | "private" (default: "private")
+        expiry: URL expiration in seconds (default: 3600, max: 86400)
+    
+    Access Rules:
+        1. owner/admin/editor: Full access to application files
+        2. Regular users: Access only if they have purchased a product/membership
+           that includes the specified content (requires x-content-id header)
+    
+    JWT Claims (added by pre_token Lambda):
+        active_products: JSON array of product IDs user has purchased
+        active_memberships: JSON array of membership IDs user has purchased
+    
+    Returns:
+        {
+            "signed_url": "https://...",
+            "expires_in": 3600,
+            "key": "app-id/folder/file.pdf",
+            "filename": "file.pdf",
+            "bucket": "bucket-name"
+        }
+    """
+    try:
+        # Get headers
+        headers = event.get("headers") or {}
+        application_id = get_application_id(event)
+        content_id = headers.get("x-content-id") or headers.get("X-Content-Id")
+        
+        # Require authentication
+        user = get_user_from_event(event)
+        if not user:
+            return _create_response(401, {
+                "error": "Unauthorized",
+                "message": "Authentication required"
+            })
+        
+        user_id = user.get("sub")
+        
+        # Check user's role in the application (if application_id provided)
+        user_role = None
+        if application_id:
+            user_role = get_user_application_role(user_id, application_id)
+        
+        # Determine access
+        has_access = False
+        access_type = None
+        
+        # Check 1: Admin/owner/editor role
+        if user_role in ("owner", "admin", "editor"):
+            has_access = True
+            access_type = "role"
+        
+        # Check 2: Purchase-based access (requires content_id)
+        if not has_access and content_id:
+            logger.info(f"Checking purchase access for content {content_id}")
+            
+            # Check DynamoDB for content access
+            from shared.content_access import check_content_access
+            
+            if check_content_access(user_id, content_id):
+                has_access = True
+                access_type = "purchase"
+                logger.info(f"Access granted via purchase for content {content_id}")
+            else:
+                logger.info(f"No purchase access for content {content_id}")
+        
+        # Deny access if not authorized
+        if not has_access:
+            if not content_id and not user_role:
+                return _create_response(403, {
+                    "error": "Forbidden",
+                    "message": "Access denied. Provide x-content-id header to check purchase access."
+                })
+            return _create_response(403, {
+                "error": "Forbidden",
+                "message": "You do not have permission to access this file."
+            })
+        
+        # Parse query parameters
+        params = event.get("queryStringParameters") or {}
+        
+        s3_key = params.get("key")
+        if not s3_key:
+            return _create_response(400, {
+                "error": "Bad Request",
+                "message": "key parameter is required"
+            })
+        
+        # URL decode the key
+        s3_key = unquote(s3_key)
+        
+        # Validate that the key belongs to this application (if application_id is provided)
+        # Keys are structured as: {application_id}/{folder}/{filename}
+        if application_id and not s3_key.startswith(f"{application_id}/"):
+            return _create_response(403, {
+                "error": "Forbidden",
+                "message": "You can only access files belonging to your application"
+            })
+        
+        # Get bucket type (default: private)
+        bucket_type = params.get("bucket", "private")
+        if bucket_type == "public":
+            bucket_name = PUBLIC_BUCKET
+        elif bucket_type == "private":
+            bucket_name = PRIVATE_BUCKET
+        else:
+            return _create_response(400, {
+                "error": "Bad Request",
+                "message": "bucket must be 'public' or 'private'"
+            })
+        
+        if not bucket_name:
+            return _create_response(500, {
+                "error": "Configuration Error",
+                "message": f"{bucket_type} bucket not configured"
+            })
+        
+        # Get expiry time (default: 1 hour, max: 24 hours)
+        try:
+            expiry = int(params.get("expiry", DEFAULT_EXPIRY))
+            expiry = min(expiry, 86400)  # Max 24 hours
+        except (ValueError, TypeError):
+            expiry = DEFAULT_EXPIRY
+        
+        # Generate pre-signed URL
+        signed_url = _generate_signed_url(
+            bucket_name=bucket_name,
+            object_key=s3_key,
+            operation="get",
+            expiry=expiry
+        )
+        
+        if not signed_url:
+            return _create_response(500, {
+                "error": "Internal Error",
+                "message": "Failed to generate signed URL"
+            })
+        
+        # Extract filename from key
+        filename = s3_key.split("/")[-1]
+        
+        return _create_response(200, {
+            "signed_url": signed_url,
+            "expires_in": expiry,
+            "key": s3_key,
+            "filename": filename,
+            "bucket": bucket_name,
+            "bucket_type": bucket_type
+        })
+    
+    except Exception as e:
+        logger.error("Error in handle_access_by_key: %s", str(e), exc_info=True)
+        return _create_response(500, {
+            "error": "Internal Server Error",
+            "message": str(e)
+        })
 
 
 def _get_authenticated_user(event: dict) -> Optional[dict]:
@@ -480,7 +703,7 @@ def _create_response(status_code: int, body: dict, headers: dict = None) -> dict
     default_headers = {
         "Content-Type": "application/json",
         "Access-Control-Allow-Origin": "*",
-        "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token",
+        "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Amz-Date,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id",
         "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
     }
 
@@ -492,4 +715,7 @@ def _create_response(status_code: int, body: dict, headers: dict = None) -> dict
         "headers": default_headers,
         "body": json.dumps(body),
     }
+
+
+# Old JWT-based helper functions removed - now using DynamoDB content access cache
 

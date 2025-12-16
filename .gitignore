@@ -75,6 +75,7 @@ terraform/*.tfstate
 terraform/*.tfstate.*
 terraform/.terraform.lock.hcl
 terraform/terraform.tfvars
+terraform/secrets.tfvars
 *.tfplan
 
 # Lambda artifacts

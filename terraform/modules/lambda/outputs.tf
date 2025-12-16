@@ -43,3 +43,13 @@ output "function_url" {
   value       = var.create_function_url ? aws_lambda_function_url.function_url[0].function_url : null
 }
 
+output "alias_arn" {
+  description = "ARN of the Lambda alias (if provisioned concurrency is enabled)"
+  value       = var.provisioned_concurrent_executions > 0 ? aws_lambda_alias.live[0].arn : null
+}
+
+output "alias_invoke_arn" {
+  description = "Invoke ARN of the Lambda alias (for use with provisioned concurrency)"
+  value       = var.provisioned_concurrent_executions > 0 ? aws_lambda_alias.live[0].invoke_arn : aws_lambda_function.function.invoke_arn
+}
+

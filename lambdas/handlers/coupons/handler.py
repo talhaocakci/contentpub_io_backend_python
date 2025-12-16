@@ -2,28 +2,32 @@
 Coupons API Lambda Handler
 
 Endpoints:
-- GET /coupons/{code} - Validate coupon code (public)
-- POST /coupons - Create coupon (admin only)
-- PUT /coupons/{id} - Update coupon (admin only)
-- GET /admin/coupons - List all coupons (admin only)
+- GET /coupons/{code} - Validate coupon code (public, filtered by application_id)
+- POST /admin/coupons - Create coupon (application admin only)
+- PUT /admin/coupons/{id} - Update coupon (application admin only)
+- GET /admin/coupons - List all coupons (application admin only)
+
+Requires x-application-id header for all requests.
 """
 
 import json
 import logging
+import os
 from typing import Any, Dict
 from datetime import datetime
 import sys
-import os
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from shared.db import execute_query, execute_insert, execute_update
 from shared.auth import get_user_from_event, is_admin
+from shared.application import get_application_id, is_application_admin
 from shared.response import (
     success_response, created_response, error_response,
     not_found_response, unauthorized_response, forbidden_response,
     paginated_response, validation_error_response, server_error_response
 )
+from shared.stripe_utils import sync_coupon_to_stripe, is_stripe_connected
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
@@ -70,26 +74,28 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
 def validate_coupon(event: Dict[str, Any], code: str) -> Dict[str, Any]:
     """Validate a coupon code and return details if valid."""
+    # Require application_id header
+    application_id = get_application_id(event)
+    if not application_id:
+        return error_response("Missing required header: x-application-id", 400)
+    
+    # Regular users can only see published coupons
     query = """
         SELECT 
             id, code, discount_type, discount_value, 
             max_uses, current_uses, valid_from, valid_until,
-            applies_to_products, applies_to_memberships,
-            is_active
+            applies_to, product_id, membership_id, application_id, status
         FROM coupons
-        WHERE code = %s
+        WHERE code = %s AND application_id = %s AND status = 'published'
     """
     
-    coupon = execute_query(query, (code.upper(),), fetch_one=True)
+    coupon = execute_query(query, (code.upper(), application_id), fetch_one=True)
     
     if not coupon:
         return not_found_response("Coupon")
     
     # Check validity
     now = datetime.utcnow()
-    
-    if not coupon["is_active"]:
-        return error_response("Coupon is not active", 400)
     
     if coupon["valid_from"] and coupon["valid_from"] > now:
         return error_response("Coupon is not yet valid", 400)
@@ -105,19 +111,25 @@ def validate_coupon(event: Dict[str, Any], code: str) -> Dict[str, Any]:
         "code": coupon["code"],
         "discount_type": coupon["discount_type"],
         "discount_value": coupon["discount_value"],
-        "applies_to_products": coupon["applies_to_products"],
-        "applies_to_memberships": coupon["applies_to_memberships"],
+        "applies_to": coupon["applies_to"],
         "valid": True
     })
 
 
 def list_coupons_admin(event: Dict[str, Any]) -> Dict[str, Any]:
-    """List all coupons (admin only)."""
-    if not is_admin(event):
-        user = get_user_from_event(event)
-        if not user:
-            return unauthorized_response()
-        return forbidden_response("Admin privileges required")
+    """List all coupons (application admin only)."""
+    # Require application_id header
+    application_id = get_application_id(event)
+    if not application_id:
+        return error_response("Missing required header: x-application-id", 400)
+    
+    # Check application admin
+    user = get_user_from_event(event)
+    if not user:
+        return unauthorized_response()
+    
+    if not is_application_admin(event, application_id):
+        return forbidden_response(f"Admin privileges required for application: {application_id}")
     
     query_params = event.get("queryStringParameters") or {}
     
@@ -125,33 +137,57 @@ def list_coupons_admin(event: Dict[str, Any]) -> Dict[str, Any]:
     page_size = min(int(query_params.get("page_size", 20)), 100)
     offset = (page - 1) * page_size
     
+    # Build WHERE clause with optional status filter
+    where_clauses = ["application_id = %s"]
+    params = [application_id]
+    
+    # Admin: use status filter if provided, otherwise show all
+    status = query_params.get("status")
+    if status:
+        where_clauses.append("status = %s")
+        params.append(status)
+    
+    where_sql = " AND ".join(where_clauses)
+    
     # Get total count
-    count_result = execute_query("SELECT COUNT(*) as total FROM coupons", fetch_one=True)
+    count_result = execute_query(
+        f"SELECT COUNT(*) as total FROM coupons WHERE {where_sql}",
+        tuple(params),
+        fetch_one=True
+    )
     total = count_result["total"] if count_result else 0
     
-    query = """
+    query = f"""
         SELECT 
             id, code, discount_type, discount_value,
             max_uses, current_uses, valid_from, valid_until,
-            applies_to_products, applies_to_memberships,
-            is_active, created_at, updated_at
+            applies_to, product_id, membership_id, application_id,
+            status, created_at
         FROM coupons
+        WHERE {where_sql}
         ORDER BY created_at DESC
         LIMIT %s OFFSET %s
     """
     
-    coupons = execute_query(query, (page_size, offset))
+    coupons = execute_query(query, tuple(params) + (page_size, offset))
     
     return paginated_response(coupons, total, page, page_size)
 
 
 def create_coupon(event: Dict[str, Any]) -> Dict[str, Any]:
-    """Create a coupon (admin only)."""
-    if not is_admin(event):
-        user = get_user_from_event(event)
-        if not user:
-            return unauthorized_response()
-        return forbidden_response("Admin privileges required")
+    """Create a coupon (application admin only)."""
+    # Require application_id header
+    application_id = get_application_id(event)
+    if not application_id:
+        return error_response("Missing required header: x-application-id", 400)
+    
+    # Check application admin
+    user = get_user_from_event(event)
+    if not user:
+        return unauthorized_response()
+    
+    if not is_application_admin(event, application_id):
+        return forbidden_response(f"Admin privileges required for application: {application_id}")
     
     try:
         body = json.loads(event.get("body", "{}"))
@@ -173,53 +209,66 @@ def create_coupon(event: Dict[str, Any]) -> Dict[str, Any]:
     if errors:
         return validation_error_response(errors)
     
-    # Check code uniqueness
+    # Check code uniqueness within application
     existing = execute_query(
-        "SELECT id FROM coupons WHERE code = %s",
-        (body["code"].upper(),),
+        "SELECT id FROM coupons WHERE code = %s AND application_id = %s",
+        (body["code"].upper(), application_id),
         fetch_one=True
     )
     if existing:
-        return error_response("Coupon code already exists", 409)
+        return error_response("Coupon code already exists in this application", 409)
     
     query = """
         INSERT INTO coupons (
-            code, discount_type, discount_value,
+            application_id, code, discount_type, discount_value,
             max_uses, valid_from, valid_until,
-            applies_to_products, applies_to_memberships, is_active
+            applies_to, product_id, membership_id, status
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         RETURNING id, code, discount_type, discount_value,
                   max_uses, current_uses, valid_from, valid_until,
-                  applies_to_products, applies_to_memberships, is_active, created_at
+                  applies_to, product_id, membership_id, application_id, status, created_at
     """
     
     coupon = execute_insert(query, (
+        application_id,
         body["code"].upper(),
         body["discount_type"],
         body["discount_value"],
         body.get("max_uses"),
         body.get("valid_from"),
         body.get("valid_until"),
-        body.get("applies_to_products", True),
-        body.get("applies_to_memberships", True),
-        body.get("is_active", True)
+        body.get("applies_to", "all"),
+        body.get("product_id"),
+        body.get("membership_id"),
+        body.get("status", "draft")
     ))
+    
+    # Sync to Stripe if created as published or if valid (not expired)
+    if coupon:
+        _sync_coupon_to_stripe_if_connected(coupon["id"], application_id)
     
     return created_response(coupon)
 
 
 def update_coupon(event: Dict[str, Any], coupon_id: str) -> Dict[str, Any]:
-    """Update a coupon (admin only)."""
-    if not is_admin(event):
-        user = get_user_from_event(event)
-        if not user:
-            return unauthorized_response()
-        return forbidden_response("Admin privileges required")
+    """Update a coupon (application admin only)."""
+    # Require application_id header
+    application_id = get_application_id(event)
+    if not application_id:
+        return error_response("Missing required header: x-application-id", 400)
+    
+    # Check application admin
+    user = get_user_from_event(event)
+    if not user:
+        return unauthorized_response()
+    
+    if not is_application_admin(event, application_id):
+        return forbidden_response(f"Admin privileges required for application: {application_id}")
     
     existing = execute_query(
-        "SELECT id FROM coupons WHERE id = %s",
-        (coupon_id,),
+        "SELECT id FROM coupons WHERE id = %s AND application_id = %s",
+        (coupon_id, application_id),
         fetch_one=True
     )
     if not existing:
@@ -235,12 +284,12 @@ def update_coupon(event: Dict[str, Any], coupon_id: str) -> Dict[str, Any]:
     
     if "code" in body:
         code_check = execute_query(
-            "SELECT id FROM coupons WHERE code = %s AND id != %s",
-            (body["code"].upper(), coupon_id),
+            "SELECT id FROM coupons WHERE code = %s AND application_id = %s AND id != %s",
+            (body["code"].upper(), application_id, coupon_id),
             fetch_one=True
         )
         if code_check:
-            return error_response("Coupon code already exists", 409)
+            return error_response("Coupon code already exists in this application", 409)
         updates.append("code = %s")
         params.append(body["code"].upper())
     if "discount_type" in body:
@@ -258,15 +307,21 @@ def update_coupon(event: Dict[str, Any], coupon_id: str) -> Dict[str, Any]:
     if "valid_until" in body:
         updates.append("valid_until = %s")
         params.append(body["valid_until"])
-    if "applies_to_products" in body:
-        updates.append("applies_to_products = %s")
-        params.append(body["applies_to_products"])
-    if "applies_to_memberships" in body:
-        updates.append("applies_to_memberships = %s")
-        params.append(body["applies_to_memberships"])
-    if "is_active" in body:
-        updates.append("is_active = %s")
-        params.append(body["is_active"])
+    if "applies_to" in body:
+        updates.append("applies_to = %s")
+        params.append(body["applies_to"])
+    if "product_id" in body:
+        updates.append("product_id = %s")
+        params.append(body["product_id"])
+    if "membership_id" in body:
+        updates.append("membership_id = %s")
+        params.append(body["membership_id"])
+    if "status" in body:
+        valid_statuses = ["draft", "published", "archived"]
+        if body["status"] not in valid_statuses:
+            return validation_error_response([f"status must be one of: {', '.join(valid_statuses)}"])
+        updates.append("status = %s")
+        params.append(body["status"])
     
     if not updates:
         return error_response("No fields to update")
@@ -278,10 +333,74 @@ def update_coupon(event: Dict[str, Any], coupon_id: str) -> Dict[str, Any]:
         WHERE id = %s
         RETURNING id, code, discount_type, discount_value,
                   max_uses, current_uses, valid_from, valid_until,
-                  applies_to_products, applies_to_memberships, is_active, created_at, updated_at
+                  applies_to, product_id, membership_id, application_id, status, created_at
     """
     
     coupon = execute_update(query, tuple(params))
     
+    # Sync to Stripe on any update
+    if coupon:
+        _sync_coupon_to_stripe_if_connected(coupon["id"], application_id)
+    
     return success_response(coupon)
 
+
+def _sync_coupon_to_stripe_if_connected(coupon_id: str, application_id: str) -> None:
+    """
+    Sync a coupon to Stripe if the application has Stripe connected.
+    
+    Args:
+        coupon_id: The coupon UUID
+        application_id: The application UUID
+    """
+    try:
+        # Get application with Stripe info
+        application = execute_query(
+            """
+            SELECT id, stripe_account_id, stripe_onboarding_complete 
+            FROM applications WHERE id = %s
+            """,
+            (application_id,),
+            fetch_one=True
+        )
+        
+        if not application or not is_stripe_connected(application):
+            logger.info(f"Stripe not connected for app {application_id}, skipping coupon sync")
+            return
+        
+        stripe_account_id = application["stripe_account_id"]
+        
+        # Get coupon with current Stripe info
+        coupon = execute_query(
+            """
+            SELECT id, code, discount_type, discount_value, max_uses, 
+                   valid_until, application_id, stripe_coupon_id, stripe_promotion_code_id
+            FROM coupons WHERE id = %s
+            """,
+            (coupon_id,),
+            fetch_one=True
+        )
+        
+        if not coupon:
+            logger.error(f"Coupon {coupon_id} not found for sync")
+            return
+        
+        # Sync coupon to Stripe
+        stripe_coupon_id, stripe_promo_id, is_new = sync_coupon_to_stripe(
+            coupon, stripe_account_id
+        )
+        
+        # Update coupon with Stripe IDs if new
+        if is_new:
+            execute_update(
+                """
+                UPDATE coupons 
+                SET stripe_coupon_id = %s, stripe_promotion_code_id = %s 
+                WHERE id = %s RETURNING id
+                """,
+                (stripe_coupon_id, stripe_promo_id, coupon_id)
+            )
+        
+        logger.info(f"Synced coupon {coupon_id} to Stripe")
+    except Exception as e:
+        logger.error(f"Error syncing coupon to Stripe: {e}")

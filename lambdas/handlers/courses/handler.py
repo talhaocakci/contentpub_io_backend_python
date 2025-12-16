@@ -2,10 +2,12 @@
 Courses API Lambda Handler
 
 Endpoints:
-- GET /courses - List all published courses
+- GET /courses - List all published courses (filtered by application_id)
 - GET /courses/{id} - Get course with curriculum
-- POST /courses - Create course (admin only)
-- PUT /courses/{id} - Update course (admin only)
+- POST /admin/courses - Create course (application admin only)
+- PUT /admin/courses/{id} - Update course (application admin only)
+
+Requires x-application-id header for all requests.
 """
 
 import json
@@ -18,6 +20,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from shared.db import execute_query, execute_insert, execute_update, execute_delete
 from shared.auth import get_user_from_event, is_admin
+from shared.application import get_application_id, is_application_admin
 from shared.response import (
     success_response, created_response, error_response,
     not_found_response, unauthorized_response, forbidden_response,
@@ -61,21 +64,41 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
 
 def list_courses(event: Dict[str, Any]) -> Dict[str, Any]:
-    """List all courses with pagination."""
+    """List courses with pagination, filtered by application_id and status based on user role."""
+    # Require application_id header
+    application_id = get_application_id(event)
+    if not application_id:
+        return error_response("Missing required header: x-application-id", 400)
+    
     query_params = event.get("queryStringParameters") or {}
+    admin_user = is_admin(event)
     
     page = int(query_params.get("page", 1))
     page_size = min(int(query_params.get("page_size", 20)), 100)
     offset = (page - 1) * page_size
     difficulty = query_params.get("difficulty")
     
-    # Build filter
-    where_clause = "WHERE c.type = 'course'"
-    params = []
+    # Build filter - always filter by application_id
+    where_clauses = ["c.type = 'course'", "c.application_id = %s"]
+    params = [application_id]
+    
+    # Status filtering based on user type
+    if admin_user:
+        # Admin: use status filter if provided, otherwise show all
+        status = query_params.get("status")
+        if status:
+            where_clauses.append("c.status = %s")
+            params.append(status)
+    else:
+        # Regular user: always filter by published
+        where_clauses.append("c.status = %s")
+        params.append("published")
     
     if difficulty:
-        where_clause += " AND co.difficulty = %s"
+        where_clauses.append("co.difficulty = %s")
         params.append(difficulty)
+    
+    where_clause = "WHERE " + " AND ".join(where_clauses)
     
     # Get total count
     count_query = f"""
@@ -95,6 +118,8 @@ def list_courses(event: Dict[str, Any]) -> Dict[str, Any]:
             c.title,
             c.description,
             c.thumbnail_url,
+            c.application_id,
+            c.status,
             co.duration_minutes,
             co.difficulty,
             c.created_at,
@@ -119,6 +144,11 @@ def list_courses(event: Dict[str, Any]) -> Dict[str, Any]:
 
 def get_course(event: Dict[str, Any], course_id: str) -> Dict[str, Any]:
     """Get a course with full curriculum."""
+    # Require application_id header
+    application_id = get_application_id(event)
+    if not application_id:
+        return error_response("Missing required header: x-application-id", 400)
+    
     # Get course details
     query = """
         SELECT 
@@ -127,6 +157,7 @@ def get_course(event: Dict[str, Any], course_id: str) -> Dict[str, Any]:
             c.title,
             c.description,
             c.thumbnail_url,
+            c.application_id,
             c.metadata,
             co.duration_minutes,
             co.difficulty,
@@ -134,15 +165,31 @@ def get_course(event: Dict[str, Any], course_id: str) -> Dict[str, Any]:
             c.updated_at
         FROM courses co
         JOIN contents c ON c.id = co.content_id
-        WHERE co.id = %s
+        WHERE co.id = %s AND c.application_id = %s
     """
     
-    course = execute_query(query, (course_id,), fetch_one=True)
+    course = execute_query(query, (course_id, application_id), fetch_one=True)
     
     if not course:
         # Try finding by content_id
-        query = query.replace("WHERE co.id = %s", "WHERE co.content_id = %s")
-        course = execute_query(query, (course_id,), fetch_one=True)
+        query = """
+            SELECT 
+                co.id as course_id,
+                c.id as content_id,
+                c.title,
+                c.description,
+                c.thumbnail_url,
+                c.application_id,
+                c.metadata,
+                co.duration_minutes,
+                co.difficulty,
+                c.created_at,
+                c.updated_at
+            FROM courses co
+            JOIN contents c ON c.id = co.content_id
+            WHERE co.content_id = %s AND c.application_id = %s
+        """
+        course = execute_query(query, (course_id, application_id), fetch_one=True)
         
         if not course:
             return not_found_response("Course")
@@ -196,12 +243,19 @@ def get_course(event: Dict[str, Any], course_id: str) -> Dict[str, Any]:
 
 
 def create_course(event: Dict[str, Any]) -> Dict[str, Any]:
-    """Create a new course (admin only)."""
-    if not is_admin(event):
-        user = get_user_from_event(event)
-        if not user:
-            return unauthorized_response()
-        return forbidden_response("Admin privileges required")
+    """Create a new course (application admin only)."""
+    # Require application_id header
+    application_id = get_application_id(event)
+    if not application_id:
+        return error_response("Missing required header: x-application-id", 400)
+    
+    # Check application admin
+    user = get_user_from_event(event)
+    if not user:
+        return unauthorized_response()
+    
+    if not is_application_admin(event, application_id):
+        return forbidden_response(f"Admin privileges required for application: {application_id}")
     
     try:
         body = json.loads(event.get("body", "{}"))
@@ -216,29 +270,32 @@ def create_course(event: Dict[str, Any]) -> Dict[str, Any]:
     if errors:
         return validation_error_response(errors)
     
-    # Create content entry first
+    # Create content entry first with application_id
     content_query = """
-        INSERT INTO contents (type, title, description, thumbnail_url, product_id, metadata)
-        VALUES ('course', %s, %s, %s, %s, %s)
+        INSERT INTO contents (application_id, type, title, description, thumbnail_url, product_id, metadata, status)
+        VALUES (%s, 'course', %s, %s, %s, %s, %s, %s)
         RETURNING id
     """
     
     content = execute_insert(content_query, (
+        application_id,
         body["title"],
         body.get("description"),
         body.get("thumbnail_url"),
         body.get("product_id"),
-        json.dumps(body.get("metadata", {}))
+        json.dumps(body.get("metadata", {})),
+        body.get("status", "draft")
     ))
     
-    # Create course entry
+    # Create course entry with application_id
     course_query = """
-        INSERT INTO courses (content_id, duration_minutes, difficulty)
-        VALUES (%s, %s, %s)
+        INSERT INTO courses (application_id, content_id, duration_minutes, difficulty)
+        VALUES (%s, %s, %s, %s)
         RETURNING id, content_id, duration_minutes, difficulty, created_at
     """
     
     course = execute_insert(course_query, (
+        application_id,
         content["id"],
         body.get("duration_minutes", 0),
         body.get("difficulty", "beginner")
@@ -246,22 +303,31 @@ def create_course(event: Dict[str, Any]) -> Dict[str, Any]:
     
     course["title"] = body["title"]
     course["description"] = body.get("description")
+    course["status"] = body.get("status", "draft")
+    course["application_id"] = application_id
     
     return created_response(course)
 
 
 def update_course(event: Dict[str, Any], course_id: str) -> Dict[str, Any]:
-    """Update a course (admin only)."""
-    if not is_admin(event):
-        user = get_user_from_event(event)
-        if not user:
-            return unauthorized_response()
-        return forbidden_response("Admin privileges required")
+    """Update a course (application admin only)."""
+    # Require application_id header
+    application_id = get_application_id(event)
+    if not application_id:
+        return error_response("Missing required header: x-application-id", 400)
     
-    # Check course exists
+    # Check application admin
+    user = get_user_from_event(event)
+    if not user:
+        return unauthorized_response()
+    
+    if not is_application_admin(event, application_id):
+        return forbidden_response(f"Admin privileges required for application: {application_id}")
+    
+    # Check course exists within this application
     existing = execute_query(
-        "SELECT id, content_id FROM courses WHERE id = %s",
-        (course_id,),
+        "SELECT id, content_id FROM courses WHERE id = %s AND application_id = %s",
+        (course_id, application_id),
         fetch_one=True
     )
     if not existing:
@@ -313,4 +379,3 @@ def update_course(event: Dict[str, Any], course_id: str) -> Dict[str, Any]:
     
     # Return updated course
     return get_course(event, course_id)
-

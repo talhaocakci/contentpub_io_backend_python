@@ -135,3 +135,23 @@ variable "create_rds_proxy" {
   default     = true
 }
 
+# Stripe Configuration
+variable "stripe_secret_key" {
+  description = "Stripe secret API key (sk_live_xxx or sk_test_xxx)"
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "stripe_webhook_secret" {
+  description = "Stripe webhook signing secret (whsec_xxx)"
+  type        = string
+  sensitive   = true
+  default     = ""
+}
+
+variable "stripe_platform_fee_percent" {
+  description = "Platform fee percentage to charge on each transaction"
+  type        = string
+  default     = "10"
+}

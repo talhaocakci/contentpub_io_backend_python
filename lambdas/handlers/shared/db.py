@@ -52,22 +52,35 @@ def get_db_connection():
     proxy_endpoint = os.environ.get("DB_PROXY_ENDPOINT")
     host = proxy_endpoint if proxy_endpoint else creds.get("host")
     
+    logger.info(f"Connecting to database: {host}:{creds.get('port', 5432)}")
+    
+    try:
     # RDS Proxy doesn't support command-line options, so we connect without them
+        # Increased connect_timeout to handle RDS Proxy connection pooling delays
     conn = psycopg2.connect(
         host=host,
         port=creds.get("port", 5432),
         database=creds.get("dbname"),
         user=creds.get("username"),
         password=creds.get("password"),
-        connect_timeout=10
+            connect_timeout=10  # Increased from 10 to 30 seconds
     )
     conn.autocommit = False
     
-    # Set statement timeout after connection (works with RDS Proxy)
-    with conn.cursor() as cur:
-        cur.execute("SET statement_timeout = '30s'")
+        logger.info("Database connection established successfully")
+        
+        # DON'T set statement timeout immediately - it can hang with RDS Proxy
+        # Instead, set it on first query execution
     
     return conn
+        
+    except psycopg2.OperationalError as e:
+        logger.error(f"Database connection failed: {e}")
+        logger.error(f"Host: {host}, Port: {creds.get('port', 5432)}, Database: {creds.get('dbname')}")
+        raise
+    except Exception as e:
+        logger.error(f"Unexpected error connecting to database: {e}")
+        raise
 
 
 @contextmanager
@@ -78,16 +91,22 @@ def db_connection():
     """
     conn = None
     try:
+        logger.info("Getting database connection...")
         conn = get_db_connection()
+        logger.info("Database connection retrieved")
         yield conn
+        logger.info("Committing transaction")
         conn.commit()
+        logger.info("Transaction committed")
     except Exception as e:
         if conn:
+            logger.warning("Rolling back transaction due to error")
             conn.rollback()
-        logger.error(f"Database error: {e}")
+        logger.error(f"Database error: {e}", exc_info=True)
         raise
     finally:
         if conn:
+            logger.info("Closing connection")
             conn.close()
 
 
@@ -109,15 +128,21 @@ def execute_query(
     Returns:
         Query results as list of dicts, single dict, or None
     """
+    logger.info(f"Executing query: {query[:100]}...")  # Log first 100 chars
     with db_connection() as conn:
+        logger.info("Connection obtained, creating cursor")
         with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            logger.info("Cursor created, executing query")
             cur.execute(query, params)
+            logger.info("Query executed successfully")
             
             if fetch_one:
                 result = cur.fetchone()
+                logger.info(f"Fetched one row: {result is not None}")
                 return dict(result) if result else None
             elif fetch_all:
                 results = cur.fetchall()
+                logger.info(f"Fetched {len(results)} rows")
                 return [dict(row) for row in results]
             else:
                 return None

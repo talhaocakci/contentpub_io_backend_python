@@ -1,0 +1,355 @@
+openapi: 3.0.3
+info:
+  title: ContentPub Stripe Integration API
+  description: APIs for Stripe Connect payments, checkout, and subscription management
+  version: 1.0.0
+
+servers:
+  - url: https://api.contentpub.io/v1
+    description: Production
+  - url: http://localhost:3000/v1
+    description: Local development
+
+tags:
+  - name: Stripe Connect
+    description: Application owner onboarding
+  - name: Checkout
+    description: Payment session creation
+  - name: Purchases
+    description: Purchase management, refunds, and cancellations
+  - name: Webhooks
+    description: Stripe event handling
+
+paths:
+  /admin/stripe/connect:
+    post:
+      tags: [Stripe Connect]
+      summary: Start Stripe Connect onboarding
+      description: Creates a Stripe Connect account for the application and returns an onboarding URL
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                return_url:
+                  type: string
+                  format: uri
+                  description: URL to redirect after onboarding completes
+                  example: https://myapp.com/stripe/complete
+                refresh_url:
+                  type: string
+                  format: uri
+                  description: URL to redirect if onboarding link expires
+                  example: https://myapp.com/stripe/refresh
+              required:
+                - return_url
+                - refresh_url
+      responses:
+        '200':
+          description: Onboarding URL created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      onboarding_url:
+                        type: string
+                        format: uri
+                        example: https://connect.stripe.com/setup/s/xxx
+                      stripe_account_id:
+                        type: string
+                        example: acct_1234567890
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /admin/stripe/connect/status:
+    get:
+      tags: [Stripe Connect]
+      summary: Check Stripe Connect onboarding status
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      responses:
+        '200':
+          description: Onboarding status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      stripe_account_id:
+                        type: string
+                        example: acct_1234567890
+                      onboarding_complete:
+                        type: boolean
+                        example: true
+                      charges_enabled:
+                        type: boolean
+                        example: true
+                      payouts_enabled:
+                        type: boolean
+                        example: true
+
+  /checkout:
+    post:
+      tags: [Checkout]
+      summary: Create a checkout session
+      description: Creates a Stripe Checkout session and returns the URL to redirect the user
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                price_id:
+                  type: string
+                  format: uuid
+                  description: Your internal price ID
+                entity_type:
+                  type: string
+                  enum: [product, membership]
+                  description: Type of item being purchased
+                entity_id:
+                  type: string
+                  format: uuid
+                  description: ID of the product or membership
+                success_url:
+                  type: string
+                  format: uri
+                  description: Redirect URL after successful payment
+                cancel_url:
+                  type: string
+                  format: uri
+                  description: Redirect URL if user cancels
+                coupon_code:
+                  type: string
+                  description: Optional coupon code to apply
+                  example: SAVE20
+              required:
+                - price_id
+                - entity_type
+                - entity_id
+                - success_url
+                - cancel_url
+      responses:
+        '200':
+          description: Checkout session created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                    example: true
+                  data:
+                    type: object
+                    properties:
+                      checkout_url:
+                        type: string
+                        format: uri
+                        example: https://checkout.stripe.com/c/pay/cs_xxx
+                      session_id:
+                        type: string
+                        example: cs_xxx
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /admin/purchases/{id}/refund:
+    post:
+      tags: [Purchases]
+      summary: Refund a purchase
+      description: Issues a full or partial refund for a purchase
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Purchase ID
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                amount:
+                  type: number
+                  description: Refund amount (omit for full refund)
+                  example: 49.99
+                reason:
+                  type: string
+                  enum: [duplicate, fraudulent, requested_by_customer]
+                  description: Reason for refund
+      responses:
+        '200':
+          description: Refund initiated
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      refund_id:
+                        type: string
+                        example: re_xxx
+                      status:
+                        type: string
+                        example: pending
+                      amount:
+                        type: number
+                        example: 49.99
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /purchases/{id}/cancel:
+    post:
+      tags: [Purchases]
+      summary: Cancel a subscription
+      description: Cancels a recurring subscription
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/ApplicationId'
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: Purchase ID
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cancel_at_period_end:
+                  type: boolean
+                  default: true
+                  description: If true, access continues until period ends
+      responses:
+        '200':
+          description: Subscription cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  data:
+                    type: object
+                    properties:
+                      status:
+                        type: string
+                        example: cancel_pending
+                      expires_at:
+                        type: string
+                        format: date-time
+                        example: "2024-02-15T00:00:00Z"
+
+  /stripe-webhook:
+    post:
+      tags: [Webhooks]
+      summary: Stripe webhook endpoint
+      description: Receives and processes Stripe events (called by Stripe, not your app)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Event processed
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    ApplicationId:
+      name: x-application-id
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Application ID
+
+  responses:
+    BadRequest:
+      description: Bad request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Authentication required
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Error:
+      type: object
+      properties:
+        success:
+          type: boolean
+          example: false
+        error:
+          type: string
+          example: Error message
+

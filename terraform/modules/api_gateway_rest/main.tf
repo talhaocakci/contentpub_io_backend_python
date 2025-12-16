@@ -211,6 +211,113 @@ resource "aws_lambda_permission" "crud" {
 }
 
 # ============================================================================
+# SUB-RESOURCE ROUTES (e.g., /contents/{id}/offerings)
+# ============================================================================
+
+# Sub-resource under CRUD child (e.g., /contents/{id}/offerings)
+resource "aws_api_gateway_resource" "subresource" {
+  for_each = var.subresource_routes
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  parent_id   = aws_api_gateway_resource.crud_child[each.value.parent_resource_key].id
+  path_part   = each.value.path_part
+}
+
+# GET method for sub-resources
+resource "aws_api_gateway_method" "subresource_get" {
+  for_each = { for k, v in var.subresource_routes : k => v if contains(v.methods, "GET") }
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = aws_api_gateway_resource.subresource[each.key].id
+  http_method   = "GET"
+  authorization = var.enable_cognito_auth && lookup(each.value, "requires_auth", false) ? "COGNITO_USER_POOLS" : "NONE"
+  authorizer_id = var.enable_cognito_auth && lookup(each.value, "requires_auth", false) ? aws_api_gateway_authorizer.cognito[0].id : null
+}
+
+# Integration for sub-resource GET
+resource "aws_api_gateway_integration" "subresource_get" {
+  for_each = { for k, v in var.subresource_routes : k => v if contains(v.methods, "GET") }
+
+  rest_api_id             = aws_api_gateway_rest_api.api.id
+  resource_id             = aws_api_gateway_resource.subresource[each.key].id
+  http_method             = aws_api_gateway_method.subresource_get[each.key].http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = each.value.lambda_invoke_arn
+}
+
+# Lambda permissions for sub-resource routes
+resource "aws_lambda_permission" "subresource" {
+  for_each = var.subresource_routes
+
+  statement_id  = "AllowAPIGatewayInvoke-subresource-${each.key}"
+  action        = "lambda:InvokeFunction"
+  function_name = each.value.lambda_function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_api_gateway_rest_api.api.execution_arn}/*/*"
+}
+
+# CORS for sub-resources
+resource "aws_api_gateway_method" "subresource_options" {
+  for_each = var.enable_cors ? var.subresource_routes : {}
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = aws_api_gateway_resource.subresource[each.key].id
+  http_method   = "OPTIONS"
+  authorization = "NONE"
+}
+
+resource "aws_api_gateway_integration" "subresource_options" {
+  for_each = var.enable_cors ? var.subresource_routes : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.subresource[each.key].id
+  http_method = aws_api_gateway_method.subresource_options[each.key].http_method
+  type        = "MOCK"
+
+  request_templates = {
+    "application/json" = "{\"statusCode\": 200}"
+  }
+}
+
+resource "aws_api_gateway_method_response" "subresource_options" {
+  for_each = var.enable_cors ? var.subresource_routes : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.subresource[each.key].id
+  http_method = aws_api_gateway_method.subresource_options[each.key].http_method
+  status_code = "200"
+
+  response_models = { "application/json" = "Empty" }
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Headers" = true
+    "method.response.header.Access-Control-Allow-Methods" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
+  }
+}
+
+resource "aws_api_gateway_integration_response" "subresource_options" {
+  for_each = var.enable_cors ? var.subresource_routes : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.subresource[each.key].id
+  http_method = aws_api_gateway_method.subresource_options[each.key].http_method
+  status_code = "200"
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id'"
+    "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+  }
+
+  depends_on = [
+    aws_api_gateway_method_response.subresource_options,
+    aws_api_gateway_integration.subresource_options
+  ]
+}
+
+# ============================================================================
 # USER ROUTES (authenticated user endpoints)
 # ============================================================================
 
@@ -239,6 +346,23 @@ resource "aws_api_gateway_resource" "user_routes_id" {
   rest_api_id = aws_api_gateway_rest_api.api.id
   parent_id   = aws_api_gateway_resource.user_routes[each.key].id
   path_part   = "{id}"
+}
+
+# User routes with nested path parameters (e.g., /user/access/{app-slug}/{content-id})
+resource "aws_api_gateway_resource" "user_routes_nested_param1" {
+  for_each = { for k, v in var.user_routes : k => v if lookup(v, "has_nested_params", false) }
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  parent_id   = aws_api_gateway_resource.user_routes[each.key].id
+  path_part   = "{app-slug}"
+}
+
+resource "aws_api_gateway_resource" "user_routes_nested_param2" {
+  for_each = { for k, v in var.user_routes : k => v if lookup(v, "has_nested_params", false) }
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  parent_id   = aws_api_gateway_resource.user_routes_nested_param1[each.key].id
+  path_part   = "{content-id}"
 }
 
 # Methods for user routes (GET on parent)
@@ -280,6 +404,17 @@ resource "aws_api_gateway_method" "user_put_id" {
   rest_api_id   = aws_api_gateway_rest_api.api.id
   resource_id   = aws_api_gateway_resource.user_routes_id[each.key].id
   http_method   = "PUT"
+  authorization = var.enable_cognito_auth ? "COGNITO_USER_POOLS" : "NONE"
+  authorizer_id = var.enable_cognito_auth ? aws_api_gateway_authorizer.cognito[0].id : null
+}
+
+# Methods for user routes with nested params (GET on {app-slug}/{content-id})
+resource "aws_api_gateway_method" "user_get_nested" {
+  for_each = { for k, v in var.user_routes : k => v if lookup(v, "has_nested_params", false) && contains(v.methods, "GET") }
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = aws_api_gateway_resource.user_routes_nested_param2[each.key].id
+  http_method   = "GET"
   authorization = var.enable_cognito_auth ? "COGNITO_USER_POOLS" : "NONE"
   authorizer_id = var.enable_cognito_auth ? aws_api_gateway_authorizer.cognito[0].id : null
 }
@@ -329,6 +464,18 @@ resource "aws_api_gateway_integration" "user_put_id" {
   uri                     = each.value.lambda_invoke_arn
 }
 
+# Integrations for user routes with nested params
+resource "aws_api_gateway_integration" "user_get_nested" {
+  for_each = { for k, v in var.user_routes : k => v if lookup(v, "has_nested_params", false) && contains(v.methods, "GET") }
+
+  rest_api_id             = aws_api_gateway_rest_api.api.id
+  resource_id             = aws_api_gateway_resource.user_routes_nested_param2[each.key].id
+  http_method             = aws_api_gateway_method.user_get_nested[each.key].http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = each.value.lambda_invoke_arn
+}
+
 # Lambda permissions for user routes
 resource "aws_lambda_permission" "user" {
   for_each = var.user_routes
@@ -341,11 +488,292 @@ resource "aws_lambda_permission" "user" {
 }
 
 # ============================================================================
+# USER SUB-RESOURCE ROUTES (e.g., /user/memberships/{id}/cancel)
+# ============================================================================
+
+# Sub-resource under user route with ID (e.g., /user/memberships/{id}/cancel)
+resource "aws_api_gateway_resource" "user_subresource" {
+  for_each = var.user_subresource_routes
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  parent_id   = aws_api_gateway_resource.user_routes_id[each.value.parent_route_key].id
+  path_part   = each.value.path_part
+}
+
+# Methods for user sub-resources (POST, PUT, DELETE, GET)
+resource "aws_api_gateway_method" "user_subresource_post" {
+  for_each = { for k, v in var.user_subresource_routes : k => v if contains(v.methods, "POST") }
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = aws_api_gateway_resource.user_subresource[each.key].id
+  http_method   = "POST"
+  authorization = var.enable_cognito_auth ? "COGNITO_USER_POOLS" : "NONE"
+  authorizer_id = var.enable_cognito_auth ? aws_api_gateway_authorizer.cognito[0].id : null
+}
+
+resource "aws_api_gateway_integration" "user_subresource_post" {
+  for_each = { for k, v in var.user_subresource_routes : k => v if contains(v.methods, "POST") }
+
+  rest_api_id             = aws_api_gateway_rest_api.api.id
+  resource_id             = aws_api_gateway_resource.user_subresource[each.key].id
+  http_method             = aws_api_gateway_method.user_subresource_post[each.key].http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = each.value.lambda_invoke_arn
+}
+
+# Lambda permissions for user sub-resource routes
+resource "aws_lambda_permission" "user_subresource" {
+  for_each = var.user_subresource_routes
+
+  statement_id  = "AllowAPIGatewayInvoke-user-subresource-${each.key}"
+  action        = "lambda:InvokeFunction"
+  function_name = each.value.lambda_function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_api_gateway_rest_api.api.execution_arn}/*/*"
+}
+
+# CORS for user sub-resources
+resource "aws_api_gateway_method" "user_subresource_options" {
+  for_each = var.enable_cors ? var.user_subresource_routes : {}
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = aws_api_gateway_resource.user_subresource[each.key].id
+  http_method   = "OPTIONS"
+  authorization = "NONE"
+}
+
+resource "aws_api_gateway_integration" "user_subresource_options" {
+  for_each = var.enable_cors ? var.user_subresource_routes : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.user_subresource[each.key].id
+  http_method = aws_api_gateway_method.user_subresource_options[each.key].http_method
+  type        = "MOCK"
+
+  request_templates = {
+    "application/json" = "{\"statusCode\": 200}"
+  }
+}
+
+resource "aws_api_gateway_method_response" "user_subresource_options" {
+  for_each = var.enable_cors ? var.user_subresource_routes : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.user_subresource[each.key].id
+  http_method = aws_api_gateway_method.user_subresource_options[each.key].http_method
+  status_code = "200"
+
+  response_models = { "application/json" = "Empty" }
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Headers" = true
+    "method.response.header.Access-Control-Allow-Methods" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
+  }
+}
+
+resource "aws_api_gateway_integration_response" "user_subresource_options" {
+  for_each = var.enable_cors ? var.user_subresource_routes : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.user_subresource[each.key].id
+  http_method = aws_api_gateway_method.user_subresource_options[each.key].http_method
+  status_code = aws_api_gateway_method_response.user_subresource_options[each.key].status_code
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id'"
+    "method.response.header.Access-Control-Allow-Methods" = "'${join(",", each.value.methods)},OPTIONS'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+  }
+}
+
+# CORS for user routes parent
+resource "aws_api_gateway_method" "user_options" {
+  for_each = var.enable_cors ? var.user_routes : {}
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = aws_api_gateway_resource.user_routes[each.key].id
+  http_method   = "OPTIONS"
+  authorization = "NONE"
+}
+
+resource "aws_api_gateway_integration" "user_options" {
+  for_each = var.enable_cors ? var.user_routes : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.user_routes[each.key].id
+  http_method = aws_api_gateway_method.user_options[each.key].http_method
+  type        = "MOCK"
+
+  request_templates = {
+    "application/json" = "{\"statusCode\": 200}"
+  }
+}
+
+resource "aws_api_gateway_method_response" "user_options" {
+  for_each = var.enable_cors ? var.user_routes : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.user_routes[each.key].id
+  http_method = aws_api_gateway_method.user_options[each.key].http_method
+  status_code = "200"
+
+  response_models = { "application/json" = "Empty" }
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Headers" = true
+    "method.response.header.Access-Control-Allow-Methods" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
+  }
+}
+
+resource "aws_api_gateway_integration_response" "user_options" {
+  for_each = var.enable_cors ? var.user_routes : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.user_routes[each.key].id
+  http_method = aws_api_gateway_method.user_options[each.key].http_method
+  status_code = "200"
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id'"
+    "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+  }
+
+  depends_on = [
+    aws_api_gateway_method_response.user_options,
+    aws_api_gateway_integration.user_options
+  ]
+}
+
+# CORS for user routes with ID parameter
+resource "aws_api_gateway_method" "user_id_options" {
+  for_each = var.enable_cors ? { for k, v in var.user_routes : k => v if lookup(v, "has_id_param", false) } : {}
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = aws_api_gateway_resource.user_routes_id[each.key].id
+  http_method   = "OPTIONS"
+  authorization = "NONE"
+}
+
+resource "aws_api_gateway_integration" "user_id_options" {
+  for_each = var.enable_cors ? { for k, v in var.user_routes : k => v if lookup(v, "has_id_param", false) } : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.user_routes_id[each.key].id
+  http_method = aws_api_gateway_method.user_id_options[each.key].http_method
+  type        = "MOCK"
+
+  request_templates = {
+    "application/json" = "{\"statusCode\": 200}"
+  }
+}
+
+resource "aws_api_gateway_method_response" "user_id_options" {
+  for_each = var.enable_cors ? { for k, v in var.user_routes : k => v if lookup(v, "has_id_param", false) } : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.user_routes_id[each.key].id
+  http_method = aws_api_gateway_method.user_id_options[each.key].http_method
+  status_code = "200"
+
+  response_models = { "application/json" = "Empty" }
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Headers" = true
+    "method.response.header.Access-Control-Allow-Methods" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
+  }
+}
+
+resource "aws_api_gateway_integration_response" "user_id_options" {
+  for_each = var.enable_cors ? { for k, v in var.user_routes : k => v if lookup(v, "has_id_param", false) } : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.user_routes_id[each.key].id
+  http_method = aws_api_gateway_method.user_id_options[each.key].http_method
+  status_code = "200"
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id'"
+    "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+  }
+
+  depends_on = [
+    aws_api_gateway_method_response.user_id_options,
+    aws_api_gateway_integration.user_id_options
+  ]
+}
+
+# CORS for user routes with nested parameters
+resource "aws_api_gateway_method" "user_nested_options" {
+  for_each = var.enable_cors ? { for k, v in var.user_routes : k => v if lookup(v, "has_nested_params", false) } : {}
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = aws_api_gateway_resource.user_routes_nested_param2[each.key].id
+  http_method   = "OPTIONS"
+  authorization = "NONE"
+}
+
+resource "aws_api_gateway_integration" "user_nested_options" {
+  for_each = var.enable_cors ? { for k, v in var.user_routes : k => v if lookup(v, "has_nested_params", false) } : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.user_routes_nested_param2[each.key].id
+  http_method = aws_api_gateway_method.user_nested_options[each.key].http_method
+  type        = "MOCK"
+
+  request_templates = {
+    "application/json" = "{\"statusCode\": 200}"
+  }
+}
+
+resource "aws_api_gateway_method_response" "user_nested_options" {
+  for_each = var.enable_cors ? { for k, v in var.user_routes : k => v if lookup(v, "has_nested_params", false) } : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.user_routes_nested_param2[each.key].id
+  http_method = aws_api_gateway_method.user_nested_options[each.key].http_method
+  status_code = "200"
+
+  response_models = { "application/json" = "Empty" }
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Headers" = true
+    "method.response.header.Access-Control-Allow-Methods" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
+  }
+}
+
+resource "aws_api_gateway_integration_response" "user_nested_options" {
+  for_each = var.enable_cors ? { for k, v in var.user_routes : k => v if lookup(v, "has_nested_params", false) } : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = aws_api_gateway_resource.user_routes_nested_param2[each.key].id
+  http_method = aws_api_gateway_method.user_nested_options[each.key].http_method
+  status_code = "200"
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id'"
+    "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+  }
+
+  depends_on = [
+    aws_api_gateway_method_response.user_nested_options,
+    aws_api_gateway_integration.user_nested_options
+  ]
+}
+
+# ============================================================================
 # ADMIN ROUTES (full CRUD operations)
 # ============================================================================
 
 resource "aws_api_gateway_resource" "admin_parent" {
-  count = length(var.admin_routes) > 0 ? 1 : 0
+  count = (length(var.admin_routes) > 0 || length(var.admin_nested_routes) > 0) ? 1 : 0
 
   rest_api_id = aws_api_gateway_rest_api.api.id
   parent_id   = aws_api_gateway_rest_api.api.root_resource_id
@@ -539,7 +967,7 @@ resource "aws_api_gateway_integration_response" "admin_options" {
   status_code = "200"
 
   response_parameters = {
-    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
   }
@@ -599,7 +1027,7 @@ resource "aws_api_gateway_integration_response" "admin_id_options" {
   status_code = "200"
 
   response_parameters = {
-    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
   }
@@ -607,6 +1035,198 @@ resource "aws_api_gateway_integration_response" "admin_id_options" {
   depends_on = [
     aws_api_gateway_method_response.admin_id_options,
     aws_api_gateway_integration.admin_id_options
+  ]
+}
+
+# ============================================================================
+# ADMIN NESTED ROUTES (e.g., /admin/stripe/connect, /admin/stripe/connect/status)
+# ============================================================================
+
+# Create intermediate resources for nested admin paths
+# First level under /admin (e.g., /admin/stripe)
+resource "aws_api_gateway_resource" "admin_nested_level1" {
+  for_each = toset(distinct([for k, v in var.admin_nested_routes : v.path_segments[0]]))
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  parent_id   = aws_api_gateway_resource.admin_parent[0].id
+  path_part   = each.value
+}
+
+# Second level (e.g., /admin/stripe/connect)
+# Key is "segment1/segment2" to avoid duplicates when multiple routes share the same level2 path
+resource "aws_api_gateway_resource" "admin_nested_level2" {
+  for_each = { 
+    for path_key in distinct([
+      for k, v in var.admin_nested_routes : "${v.path_segments[0]}/${v.path_segments[1]}" 
+      if length(v.path_segments) >= 2
+    ]) : path_key => {
+      segment1 = split("/", path_key)[0]
+      segment2 = split("/", path_key)[1]
+    }
+  }
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  parent_id   = aws_api_gateway_resource.admin_nested_level1[each.value.segment1].id
+  path_part   = each.value.segment2
+}
+
+# Third level (e.g., /admin/stripe/connect/status)
+resource "aws_api_gateway_resource" "admin_nested_level3" {
+  for_each = { for k, v in var.admin_nested_routes : k => v if length(v.path_segments) >= 3 }
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  parent_id   = aws_api_gateway_resource.admin_nested_level2["${each.value.path_segments[0]}/${each.value.path_segments[1]}"].id
+  path_part   = each.value.path_segments[2]
+}
+
+# Determine which resource ID to use for each route
+locals {
+  admin_nested_resource_ids = {
+    for k, v in var.admin_nested_routes : k => (
+      length(v.path_segments) == 3 ? aws_api_gateway_resource.admin_nested_level3[k].id :
+      length(v.path_segments) == 2 ? aws_api_gateway_resource.admin_nested_level2["${v.path_segments[0]}/${v.path_segments[1]}"].id :
+      aws_api_gateway_resource.admin_nested_level1[v.path_segments[0]].id
+    )
+  }
+}
+
+# Methods for nested admin routes - GET
+resource "aws_api_gateway_method" "admin_nested_get" {
+  for_each = { for k, v in var.admin_nested_routes : k => v if contains(v.methods, "GET") }
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = local.admin_nested_resource_ids[each.key]
+  http_method   = "GET"
+  authorization = var.enable_cognito_auth ? "COGNITO_USER_POOLS" : "NONE"
+  authorizer_id = var.enable_cognito_auth ? aws_api_gateway_authorizer.cognito[0].id : null
+}
+
+# Methods for nested admin routes - POST
+resource "aws_api_gateway_method" "admin_nested_post" {
+  for_each = { for k, v in var.admin_nested_routes : k => v if contains(v.methods, "POST") }
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = local.admin_nested_resource_ids[each.key]
+  http_method   = "POST"
+  authorization = var.enable_cognito_auth ? "COGNITO_USER_POOLS" : "NONE"
+  authorizer_id = var.enable_cognito_auth ? aws_api_gateway_authorizer.cognito[0].id : null
+}
+
+# Methods for nested admin routes - PUT
+resource "aws_api_gateway_method" "admin_nested_put" {
+  for_each = { for k, v in var.admin_nested_routes : k => v if contains(v.methods, "PUT") }
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = local.admin_nested_resource_ids[each.key]
+  http_method   = "PUT"
+  authorization = var.enable_cognito_auth ? "COGNITO_USER_POOLS" : "NONE"
+  authorizer_id = var.enable_cognito_auth ? aws_api_gateway_authorizer.cognito[0].id : null
+}
+
+# Integrations for nested admin routes - GET
+resource "aws_api_gateway_integration" "admin_nested_get" {
+  for_each = { for k, v in var.admin_nested_routes : k => v if contains(v.methods, "GET") }
+
+  rest_api_id             = aws_api_gateway_rest_api.api.id
+  resource_id             = local.admin_nested_resource_ids[each.key]
+  http_method             = aws_api_gateway_method.admin_nested_get[each.key].http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = each.value.lambda_invoke_arn
+}
+
+# Integrations for nested admin routes - POST
+resource "aws_api_gateway_integration" "admin_nested_post" {
+  for_each = { for k, v in var.admin_nested_routes : k => v if contains(v.methods, "POST") }
+
+  rest_api_id             = aws_api_gateway_rest_api.api.id
+  resource_id             = local.admin_nested_resource_ids[each.key]
+  http_method             = aws_api_gateway_method.admin_nested_post[each.key].http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = each.value.lambda_invoke_arn
+}
+
+# Integrations for nested admin routes - PUT
+resource "aws_api_gateway_integration" "admin_nested_put" {
+  for_each = { for k, v in var.admin_nested_routes : k => v if contains(v.methods, "PUT") }
+
+  rest_api_id             = aws_api_gateway_rest_api.api.id
+  resource_id             = local.admin_nested_resource_ids[each.key]
+  http_method             = aws_api_gateway_method.admin_nested_put[each.key].http_method
+  integration_http_method = "POST"
+  type                    = "AWS_PROXY"
+  uri                     = each.value.lambda_invoke_arn
+}
+
+# Lambda permissions for nested admin routes
+resource "aws_lambda_permission" "admin_nested" {
+  for_each = var.admin_nested_routes
+
+  statement_id  = "AllowAPIGatewayInvoke-admin-nested-${each.key}"
+  action        = "lambda:InvokeFunction"
+  function_name = each.value.lambda_function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_api_gateway_rest_api.api.execution_arn}/*/*"
+}
+
+# CORS for nested admin routes
+resource "aws_api_gateway_method" "admin_nested_options" {
+  for_each = var.enable_cors ? var.admin_nested_routes : {}
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = local.admin_nested_resource_ids[each.key]
+  http_method   = "OPTIONS"
+  authorization = "NONE"
+}
+
+resource "aws_api_gateway_integration" "admin_nested_options" {
+  for_each = var.enable_cors ? var.admin_nested_routes : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = local.admin_nested_resource_ids[each.key]
+  http_method = aws_api_gateway_method.admin_nested_options[each.key].http_method
+  type        = "MOCK"
+
+  request_templates = {
+    "application/json" = "{\"statusCode\": 200}"
+  }
+}
+
+resource "aws_api_gateway_method_response" "admin_nested_options" {
+  for_each = var.enable_cors ? var.admin_nested_routes : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = local.admin_nested_resource_ids[each.key]
+  http_method = aws_api_gateway_method.admin_nested_options[each.key].http_method
+  status_code = "200"
+
+  response_models = { "application/json" = "Empty" }
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Headers" = true
+    "method.response.header.Access-Control-Allow-Methods" = true
+    "method.response.header.Access-Control-Allow-Origin"  = true
+  }
+}
+
+resource "aws_api_gateway_integration_response" "admin_nested_options" {
+  for_each = var.enable_cors ? var.admin_nested_routes : {}
+
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  resource_id = local.admin_nested_resource_ids[each.key]
+  http_method = aws_api_gateway_method.admin_nested_options[each.key].http_method
+  status_code = "200"
+
+  response_parameters = {
+    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id'"
+    "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
+    "method.response.header.Access-Control-Allow-Origin"  = "'*'"
+  }
+
+  depends_on = [
+    aws_api_gateway_method_response.admin_nested_options,
+    aws_api_gateway_integration.admin_nested_options
   ]
 }
 
@@ -665,7 +1285,7 @@ resource "aws_api_gateway_integration_response" "simple_options" {
   status_code = aws_api_gateway_method_response.simple_options[each.key].status_code
 
   response_parameters = {
-    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
   }
@@ -720,7 +1340,7 @@ resource "aws_api_gateway_integration_response" "crud_parent_options" {
   status_code = "200"
 
   response_parameters = {
-    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
   }
@@ -780,7 +1400,7 @@ resource "aws_api_gateway_integration_response" "crud_child_options" {
   status_code = "200"
 
   response_parameters = {
-    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token'"
+    "method.response.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id'"
     "method.response.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
     "method.response.header.Access-Control-Allow-Origin"  = "'*'"
   }
@@ -792,6 +1412,36 @@ resource "aws_api_gateway_integration_response" "crud_child_options" {
 }
 
 # ============================================================================
+# GATEWAY RESPONSES (CORS for 4xx/5xx errors)
+# ============================================================================
+
+resource "aws_api_gateway_gateway_response" "cors_4xx" {
+  count = var.enable_cors ? 1 : 0
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  response_type = "DEFAULT_4XX"
+
+  response_parameters = {
+    "gatewayresponse.header.Access-Control-Allow-Origin"  = "'*'"
+    "gatewayresponse.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id'"
+    "gatewayresponse.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
+  }
+}
+
+resource "aws_api_gateway_gateway_response" "cors_5xx" {
+  count = var.enable_cors ? 1 : 0
+
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  response_type = "DEFAULT_5XX"
+
+  response_parameters = {
+    "gatewayresponse.header.Access-Control-Allow-Origin"  = "'*'"
+    "gatewayresponse.header.Access-Control-Allow-Headers" = "'Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token,X-Application-Id,X-Content-Id'"
+    "gatewayresponse.header.Access-Control-Allow-Methods" = "'GET,OPTIONS,POST,PUT,DELETE'"
+  }
+}
+
+# ============================================================================
 # DEPLOYMENT
 # ============================================================================
 
@@ -799,50 +1449,9 @@ resource "aws_api_gateway_deployment" "deployment" {
   rest_api_id = aws_api_gateway_rest_api.api.id
 
   triggers = {
-    # Force redeployment when any resource changes
-    redeployment = sha1(jsonencode([
-      aws_api_gateway_resource.simple,
-      aws_api_gateway_method.simple,
-      aws_api_gateway_integration.simple,
-      aws_api_gateway_resource.crud_parent,
-      aws_api_gateway_resource.crud_child,
-      aws_api_gateway_method.crud_list,
-      aws_api_gateway_method.crud_create,
-      aws_api_gateway_method.crud_get,
-      aws_api_gateway_method.crud_update,
-      aws_api_gateway_method.crud_delete,
-      aws_api_gateway_integration.crud_list,
-      aws_api_gateway_integration.crud_create,
-      aws_api_gateway_integration.crud_get,
-      aws_api_gateway_integration.crud_update,
-      aws_api_gateway_integration.crud_delete,
-      aws_api_gateway_resource.user_routes,
-      aws_api_gateway_method.user_get,
-      aws_api_gateway_method.user_post,
-      aws_api_gateway_integration.user_get,
-      aws_api_gateway_integration.user_post,
-      aws_api_gateway_resource.admin_routes,
-      aws_api_gateway_resource.admin_routes_id,
-      aws_api_gateway_method.admin_get,
-      aws_api_gateway_method.admin_post,
-      aws_api_gateway_method.admin_get_id,
-      aws_api_gateway_method.admin_put,
-      aws_api_gateway_method.admin_delete,
-      aws_api_gateway_integration.admin_get,
-      aws_api_gateway_integration.admin_post,
-      aws_api_gateway_integration.admin_get_id,
-      aws_api_gateway_integration.admin_put,
-      aws_api_gateway_integration.admin_delete,
-      # CORS
-      aws_api_gateway_method.crud_parent_options,
-      aws_api_gateway_integration.crud_parent_options,
-      aws_api_gateway_method.crud_child_options,
-      aws_api_gateway_integration.crud_child_options,
-      aws_api_gateway_method.admin_options,
-      aws_api_gateway_integration.admin_options,
-      aws_api_gateway_method.admin_id_options,
-      aws_api_gateway_integration.admin_id_options,
-    ]))
+    # Use timestamp for redeployment (workaround for provider bug with sha1)
+    # The sha1 approach causes "inconsistent final plan" errors
+    redeployment = timestamp()
   }
 
   lifecycle {
@@ -862,14 +1471,19 @@ resource "aws_api_gateway_deployment" "deployment" {
     aws_api_gateway_integration.crud_get,
     aws_api_gateway_integration.crud_update,
     aws_api_gateway_integration.crud_delete,
+    # Sub-resources
+    aws_api_gateway_method.subresource_get,
+    aws_api_gateway_integration.subresource_get,
     aws_api_gateway_method.user_get,
     aws_api_gateway_method.user_post,
     aws_api_gateway_method.user_get_id,
     aws_api_gateway_method.user_put_id,
+    aws_api_gateway_method.user_get_nested,
     aws_api_gateway_integration.user_get,
     aws_api_gateway_integration.user_post,
     aws_api_gateway_integration.user_get_id,
     aws_api_gateway_integration.user_put_id,
+    aws_api_gateway_integration.user_get_nested,
     aws_api_gateway_method.admin_get,
     aws_api_gateway_method.admin_post,
     aws_api_gateway_method.admin_get_id,

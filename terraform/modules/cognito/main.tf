@@ -102,6 +102,14 @@ resource "aws_cognito_user_pool" "pool" {
     }
   }
 
+  # Lambda triggers
+  dynamic "lambda_config" {
+    for_each = var.pre_token_generation_lambda_arn != null ? [1] : []
+    content {
+      pre_token_generation = var.pre_token_generation_lambda_arn
+    }
+  }
+
   tags = var.tags
 }
 

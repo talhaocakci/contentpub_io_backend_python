@@ -120,6 +120,11 @@ output "user_lambda_function_name" {
   value       = module.user_lambda.function_name
 }
 
+output "storefront_lambda_function_name" {
+  description = "Name of the storefront Lambda function"
+  value       = module.storefront_lambda.function_name
+}
+
 # VPC Outputs
 output "vpc_id" {
   description = "ID of the VPC"

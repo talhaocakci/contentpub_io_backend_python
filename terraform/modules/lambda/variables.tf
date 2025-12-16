@@ -107,3 +107,9 @@ variable "tags" {
   default     = {}
 }
 
+variable "provisioned_concurrent_executions" {
+  description = "Number of provisioned concurrent executions (keeps Lambda warm, reduces cold starts)"
+  type        = number
+  default     = 0 # 0 means no provisioned concurrency
+}
+

@@ -37,8 +37,9 @@ resource "aws_apigatewayv2_route" "routes" {
   route_key = each.value.route_key
   target    = "integrations/${aws_apigatewayv2_integration.integrations[each.key].id}"
 
-  authorization_type = var.enable_jwt_auth ? "JWT" : "NONE"
-  authorizer_id      = var.enable_jwt_auth ? aws_apigatewayv2_authorizer.jwt[0].id : null
+  # Per-route authorization: use JWT if auth is enabled globally AND route requires auth
+  authorization_type = (var.enable_jwt_auth && lookup(each.value, "requires_auth", true)) ? "JWT" : "NONE"
+  authorizer_id      = (var.enable_jwt_auth && lookup(each.value, "requires_auth", true)) ? aws_apigatewayv2_authorizer.jwt[0].id : null
 }
 
 # Lambda Permissions for HTTP API Gateway

@@ -2,13 +2,28 @@ openapi: 3.0.3
 info:
   title: ContentPub API
   description: |
-    ContentPub is a digital content and membership management platform.
+    ContentPub is a digital content and membership management platform with multi-tenancy support.
     
     ## Authentication
     Most endpoints require authentication via Cognito JWT tokens. Include the token in the Authorization header:
     ```
     Authorization: Bearer <your_id_token>
     ```
+    
+    ## Multi-Tenancy (Applications)
+    All entity endpoints require the `x-application-id` header to scope data to a specific application:
+    ```
+    x-application-id: <application_uuid>
+    ```
+    
+    Users can belong to multiple applications with different roles:
+    - `owner` - Full control over the application
+    - `admin` - Can manage all entities
+    - `editor` - Can create/edit content
+    - `viewer` - Read-only access
+    - `user` - Basic user access
+    
+    Use `GET /user/applications` to retrieve the list of applications a user has access to.
     
     ## Response Format
     All responses follow a consistent format:
@@ -19,7 +34,7 @@ info:
     List endpoints support pagination via query parameters:
     - `page`: Page number (default: 1)
     - `page_size`: Items per page (default: 20, max: 100)
-  version: 1.0.0
+  version: 1.1.0
   contact:
     name: ContentPub Support
 
@@ -40,6 +55,8 @@ tags:
     description: Discount coupon management
   - name: Purchases
     description: Purchase transactions
+  - name: Applications
+    description: Multi-tenant application management
   - name: User
     description: User-specific endpoints (requires authentication)
   - name: Signed URL
@@ -59,16 +76,16 @@ paths:
       description: Returns a paginated list of published products with their prices.
       security: []
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PageSizeParam'
         - name: status
           in: query
-          description: Filter by product status
+          description: Filter by product status (admin only - non-admins always see published)
           required: false
           schema:
             type: string
             enum: [published, draft, archived]
-            default: published
       responses:
         '200':
           description: Paginated list of products
@@ -91,6 +108,7 @@ paths:
       description: Returns a single product with all prices and contents.
       security: []
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -113,7 +131,9 @@ paths:
     post:
       tags: [Admin, Products]
       summary: Create product
-      description: Creates a new product. Requires admin privileges.
+      description: Creates a new product. Requires application admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
       requestBody:
         required: true
         content:
@@ -147,8 +167,9 @@ paths:
     get:
       tags: [Admin, Products]
       summary: Get product (admin)
-      description: Get product details for admin editing.
+      description: Get product details for admin editing. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -172,8 +193,9 @@ paths:
     put:
       tags: [Admin, Products]
       summary: Update product
-      description: Updates an existing product. Requires admin privileges.
+      description: Updates an existing product. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       requestBody:
         required: true
@@ -209,8 +231,9 @@ paths:
     delete:
       tags: [Admin, Products]
       summary: Delete product
-      description: Deletes a product. Requires admin privileges.
+      description: Deletes a product. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -242,6 +265,7 @@ paths:
       description: Returns a paginated list of courses with curriculum count.
       security: []
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PageSizeParam'
         - name: difficulty
@@ -273,6 +297,7 @@ paths:
       description: Returns a course with full curriculum grouped by sections.
       security: []
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -295,7 +320,9 @@ paths:
     post:
       tags: [Admin, Courses]
       summary: Create course
-      description: Creates a new course. Requires admin privileges.
+      description: Creates a new course. Requires application admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
       requestBody:
         required: true
         content:
@@ -327,8 +354,9 @@ paths:
     get:
       tags: [Admin, Courses]
       summary: Get course (admin)
-      description: Get course details for admin editing.
+      description: Get course details for admin editing. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -352,8 +380,9 @@ paths:
     put:
       tags: [Admin, Courses]
       summary: Update course
-      description: Updates an existing course. Requires admin privileges.
+      description: Updates an existing course. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       requestBody:
         required: true
@@ -387,8 +416,9 @@ paths:
     delete:
       tags: [Admin, Courses]
       summary: Delete course
-      description: Deletes a course. Requires admin privileges.
+      description: Deletes a course. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -418,6 +448,7 @@ paths:
       description: Returns a paginated list of content items.
       security: []
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PageSizeParam'
         - name: type
@@ -453,9 +484,21 @@ paths:
     get:
       tags: [Contents]
       summary: Get content details
-      description: Returns a single content item.
+      description: |
+        Returns a single content item.
+        
+        **Note:** The `x-application-id` header is optional for this endpoint:
+        - If provided: Returns content scoped to the specified application
+        - If not provided: Returns content by ID only (useful for public access)
       security: []
       parameters:
+        - name: x-application-id
+          in: header
+          required: false
+          description: Optional application UUID. If provided, scopes the query to the application.
+          schema:
+            type: string
+            format: uuid
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -474,11 +517,41 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
+  /contents/{id}/offerings:
+    get:
+      tags: [Contents]
+      summary: Get content offerings
+      description: |
+        Returns all products and memberships that offer this content.
+        Useful for understanding where a content item is available.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Products and memberships offering this content
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ContentOfferings'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
   /admin/contents:
     post:
       tags: [Admin, Contents]
       summary: Create content
-      description: Creates a new content item. Requires admin privileges.
+      description: Creates a new content item. Requires application admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
       requestBody:
         required: true
         content:
@@ -510,8 +583,9 @@ paths:
     get:
       tags: [Admin, Contents]
       summary: Get content (admin)
-      description: Get content details for admin editing.
+      description: Get content details for admin editing. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -535,8 +609,9 @@ paths:
     put:
       tags: [Admin, Contents]
       summary: Update content
-      description: Updates an existing content item. Requires admin privileges.
+      description: Updates an existing content item. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       requestBody:
         required: true
@@ -570,8 +645,9 @@ paths:
     delete:
       tags: [Admin, Contents]
       summary: Delete content
-      description: Deletes a content item. Requires admin privileges.
+      description: Deletes a content item. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -601,6 +677,7 @@ paths:
       description: Returns all active membership plans with prices.
       security: []
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - name: status
           in: query
           description: Filter by membership status
@@ -636,6 +713,7 @@ paths:
       description: Returns a membership with prices and included products.
       security: []
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -658,7 +736,9 @@ paths:
     post:
       tags: [Admin, Memberships]
       summary: Create membership
-      description: Creates a new membership plan. Requires admin privileges.
+      description: Creates a new membership plan. Requires application admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
       requestBody:
         required: true
         content:
@@ -692,8 +772,9 @@ paths:
     get:
       tags: [Admin, Memberships]
       summary: Get membership (admin)
-      description: Get membership details for admin editing.
+      description: Get membership details for admin editing. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -717,8 +798,9 @@ paths:
     put:
       tags: [Admin, Memberships]
       summary: Update membership
-      description: Updates an existing membership. Requires admin privileges.
+      description: Updates an existing membership. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       requestBody:
         required: true
@@ -754,8 +836,9 @@ paths:
     delete:
       tags: [Admin, Memberships]
       summary: Delete membership
-      description: Deletes a membership. Requires admin privileges.
+      description: Deletes a membership. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -785,6 +868,7 @@ paths:
       description: Validates a coupon code and returns discount details if valid.
       security: []
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - name: code
           in: path
           required: true
@@ -819,8 +903,9 @@ paths:
     get:
       tags: [Admin, Coupons]
       summary: List all coupons
-      description: Returns a paginated list of all coupons. Requires admin privileges.
+      description: Returns a paginated list of all coupons. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PageSizeParam'
       responses:
@@ -845,7 +930,9 @@ paths:
     post:
       tags: [Admin, Coupons]
       summary: Create coupon
-      description: Creates a new coupon. Requires admin privileges.
+      description: Creates a new coupon. Requires application admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
       requestBody:
         required: true
         content:
@@ -879,8 +966,9 @@ paths:
     get:
       tags: [Admin, Coupons]
       summary: Get coupon (admin)
-      description: Get coupon details for admin editing.
+      description: Get coupon details for admin editing. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -904,8 +992,9 @@ paths:
     put:
       tags: [Admin, Coupons]
       summary: Update coupon
-      description: Updates an existing coupon. Requires admin privileges.
+      description: Updates an existing coupon. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       requestBody:
         required: true
@@ -941,8 +1030,9 @@ paths:
     delete:
       tags: [Admin, Coupons]
       summary: Delete coupon
-      description: Deletes a coupon. Requires admin privileges.
+      description: Deletes a coupon. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -964,13 +1054,182 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
 
+  # ==================== APPLICATIONS ====================
+  /admin/applications:
+    get:
+      tags: [Admin, Applications]
+      summary: Get user's applications
+      description: Returns all applications the authenticated user has access to, along with their role in each.
+      responses:
+        '200':
+          description: List of user's applications with roles
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          items:
+                            type: array
+                            items:
+                              $ref: '#/components/schemas/UserApplication'
+                          count:
+                            type: integer
+                            example: 2
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+    post:
+      tags: [Admin, Applications]
+      summary: Create application
+      description: |
+        Creates a new application. The authenticated user automatically becomes the owner
+        of the newly created application.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationCreate'
+      responses:
+        '201':
+          description: Application created
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Application'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+  /admin/applications/{id}:
+    get:
+      tags: [Admin, Applications]
+      summary: Get application details
+      description: Returns application details including statistics. Requires access to the application.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Application details
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/ApplicationDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+    put:
+      tags: [Admin, Applications]
+      summary: Update application
+      description: Updates an application. Only the owner can update the application.
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ApplicationUpdate'
+      responses:
+        '200':
+          description: Application updated
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      data:
+                        $ref: '#/components/schemas/Application'
+        '400':
+          $ref: '#/components/responses/ValidationError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Only the owner can update the application
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
+    delete:
+      tags: [Admin, Applications]
+      summary: Delete application
+      description: |
+        Permanently deletes an application and all associated data (products, courses, 
+        contents, memberships, coupons, purchases). Only the owner can delete the application.
+        **This action cannot be undone.**
+      parameters:
+        - $ref: '#/components/parameters/IdParam'
+      responses:
+        '200':
+          description: Application deleted
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/SuccessResponse'
+                  - type: object
+                    properties:
+                      message:
+                        type: string
+                        example: Application 'My App' deleted successfully
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: Only the owner can delete the application
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+
   # ==================== PURCHASES ====================
   /admin/purchases:
     get:
       tags: [Admin, Purchases]
       summary: List all purchases
-      description: Returns a paginated list of all purchases. Requires admin privileges.
+      description: Returns a paginated list of all purchases. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/PageParam'
         - $ref: '#/components/parameters/PageSizeParam'
         - name: user_id
@@ -1008,7 +1267,9 @@ paths:
     post:
       tags: [Admin, Purchases]
       summary: Create purchase (admin)
-      description: Creates a purchase on behalf of a user. Requires admin privileges.
+      description: Creates a purchase on behalf of a user. Requires application admin privileges.
+      parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
       requestBody:
         required: true
         content:
@@ -1040,8 +1301,9 @@ paths:
     get:
       tags: [Admin, Purchases]
       summary: Get purchase details (admin)
-      description: Returns purchase details. Requires admin privileges.
+      description: Returns purchase details. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -1067,8 +1329,9 @@ paths:
     put:
       tags: [Admin, Purchases]
       summary: Update purchase status
-      description: Updates a purchase status. Requires admin privileges.
+      description: Updates a purchase status. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       requestBody:
         required: true
@@ -1102,8 +1365,9 @@ paths:
     delete:
       tags: [Admin, Purchases]
       summary: Delete purchase
-      description: Deletes a purchase record. Requires admin privileges.
+      description: Deletes a purchase record. Requires application admin privileges.
       parameters:
+        - $ref: '#/components/parameters/ApplicationIdHeader'
         - $ref: '#/components/parameters/IdParam'
       responses:
         '200':
@@ -1178,13 +1442,29 @@ paths:
         '500':
           $ref: '#/components/responses/ServerError'
 
-  /user/access/{id}:
+  /user/access/{app-slug}/{content-id}:
     get:
       tags: [User]
       summary: Check content access
-      description: Checks if the authenticated user has access to specific content.
+      description: |
+        Checks if the authenticated user has access to specific content within an application.
+        
+        **Note:** This endpoint uses the application slug in the path instead of the `x-application-id` header.
+        
+        Access is granted via:
+        - **Product purchase**: User bought a product that includes this content
+        - **Membership purchase**: User bought a membership that includes a product offering this content
+        
+        Returns detailed information including all granting products/memberships with expiration dates.
       parameters:
-        - name: id
+        - name: app-slug
+          in: path
+          required: true
+          description: Application slug to scope the access check
+          schema:
+            type: string
+            example: my-store
+        - name: content-id
           in: path
           required: true
           description: Content ID to check access for
@@ -1193,7 +1473,7 @@ paths:
             format: uuid
       responses:
         '200':
-          description: Access check result
+          description: Access check result with detailed granting information
           content:
             application/json:
               schema:
@@ -1399,6 +1679,15 @@ components:
       description: Cognito ID token
 
   parameters:
+    ApplicationIdHeader:
+      name: x-application-id
+      in: header
+      required: true
+      description: Application UUID for multi-tenancy scoping
+      schema:
+        type: string
+        format: uuid
+
     IdParam:
       name: id
       in: path
@@ -2022,6 +2311,64 @@ components:
         - items
         - pagination
 
+    ContentOfferings:
+      type: object
+      description: Products and memberships that offer a specific content item
+      properties:
+        products:
+          type: array
+          description: Products that include this content
+          items:
+            $ref: '#/components/schemas/OfferingProduct'
+        memberships:
+          type: array
+          description: Memberships that include this content (via their products)
+          items:
+            $ref: '#/components/schemas/OfferingMembership'
+      required:
+        - products
+        - memberships
+
+    OfferingProduct:
+      type: object
+      description: A product offering a content item
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        status:
+          type: string
+          enum: [draft, published, archived]
+      required:
+        - id
+        - name
+        - slug
+        - status
+
+    OfferingMembership:
+      type: object
+      description: A membership offering a content item (via its products)
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        slug:
+          type: string
+        status:
+          type: string
+          enum: [draft, published, archived]
+      required:
+        - id
+        - name
+        - slug
+        - status
+
     # ==================== MEMBERSHIPS ====================
     Membership:
       type: object
@@ -2372,6 +2719,11 @@ components:
         status:
           type: string
           enum: [pending, completed, refunded, cancelled]
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When access expires (null = lifetime access)
         created_at:
           type: string
           format: date-time
@@ -2437,6 +2789,195 @@ components:
         - pagination
 
     # ==================== USER ====================
+    # ==================== APPLICATION SCHEMAS ====================
+    Application:
+      type: object
+      description: An application in the multi-tenant system
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Application UUID
+        name:
+          type: string
+          description: Application name
+          example: My Digital Store
+        slug:
+          type: string
+          description: Unique slug for the application (URL-friendly)
+          example: my-store
+        description:
+          type: string
+          nullable: true
+          description: Application description
+        logo_url:
+          type: string
+          nullable: true
+          description: URL to application logo
+        domain:
+          type: string
+          nullable: true
+          description: Custom domain for the application
+        settings:
+          type: object
+          description: Custom settings (JSON)
+          example: { "theme": "dark", "currency": "USD" }
+        status:
+          type: string
+          enum: [active, inactive, suspended]
+          description: Application status
+        your_role:
+          type: string
+          enum: [owner, admin, editor, viewer, user]
+          description: Current user's role in this application
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - name
+        - slug
+        - status
+        - created_at
+
+    ApplicationDetail:
+      type: object
+      description: Application with statistics
+      allOf:
+        - $ref: '#/components/schemas/Application'
+        - type: object
+          properties:
+            member_count:
+              type: integer
+              description: Number of users with access
+              example: 15
+            product_count:
+              type: integer
+              description: Number of products
+              example: 8
+            membership_count:
+              type: integer
+              description: Number of membership plans
+              example: 3
+
+    ApplicationCreate:
+      type: object
+      description: Request body for creating an application
+      properties:
+        name:
+          type: string
+          description: Application name
+          example: My Digital Store
+        slug:
+          type: string
+          description: Unique slug (letters, numbers, hyphens only)
+          example: my-store
+        description:
+          type: string
+          description: Application description
+          example: A platform for selling digital courses
+        logo_url:
+          type: string
+          description: URL to application logo
+          example: https://example.com/logo.png
+        domain:
+          type: string
+          description: Custom domain
+          example: store.example.com
+        settings:
+          type: object
+          description: Custom settings
+          example: { "theme": "dark" }
+        status:
+          type: string
+          enum: [active, inactive]
+          description: Initial status (defaults to active)
+          default: active
+      required:
+        - name
+        - slug
+
+    ApplicationUpdate:
+      type: object
+      description: Request body for updating an application
+      properties:
+        name:
+          type: string
+          description: Application name
+        slug:
+          type: string
+          description: Unique slug (letters, numbers, hyphens only)
+        description:
+          type: string
+          nullable: true
+          description: Application description
+        logo_url:
+          type: string
+          nullable: true
+          description: URL to application logo
+        domain:
+          type: string
+          nullable: true
+          description: Custom domain
+        settings:
+          type: object
+          description: Custom settings
+        status:
+          type: string
+          enum: [active, inactive]
+          description: Application status
+
+    UserApplication:
+      type: object
+      description: An application the user has access to with their role
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Application UUID
+        name:
+          type: string
+          description: Application name
+          example: My Digital Store
+        slug:
+          type: string
+          description: Application slug
+          example: my-store
+        description:
+          type: string
+          nullable: true
+          description: Application description
+        logo_url:
+          type: string
+          nullable: true
+          description: Application logo URL
+        domain:
+          type: string
+          nullable: true
+          description: Custom domain for the application
+        status:
+          type: string
+          enum: [active, inactive, suspended]
+          description: Application status
+        role:
+          type: string
+          enum: [owner, admin, editor, viewer, user]
+          description: User's role in this application
+        joined_at:
+          type: string
+          format: date-time
+          description: When the user joined this application
+      required:
+        - id
+        - name
+        - slug
+        - status
+        - role
+        - joined_at
+
     UserPurchase:
       type: object
       properties:
@@ -2538,31 +3079,76 @@ components:
 
     UserAccess:
       type: object
+      description: |
+        Content access check result with detailed information about all products 
+        and memberships granting access, including expiration dates.
       properties:
         has_access:
           type: boolean
           description: Whether the user has access to this content
-        access_type:
-          type: string
-          enum: [purchase, membership]
-          description: How access was granted (only if has_access is true)
-        membership_name:
-          type: string
-          description: Name of membership granting access (only if access_type is membership)
         content_id:
           type: string
           format: uuid
+          description: The content ID that was checked
         content_title:
           type: string
-        product_id:
-          type: string
-          format: uuid
-          nullable: true
-          description: Product ID (only if has_access is false)
+          description: Title of the content
+        granting_products:
+          type: array
+          description: Products the user purchased that include this content
+          items:
+            $ref: '#/components/schemas/GrantingProduct'
+        granting_memberships:
+          type: array
+          description: Memberships the user purchased that include this content
+          items:
+            $ref: '#/components/schemas/GrantingMembership'
       required:
         - has_access
         - content_id
         - content_title
+        - granting_products
+        - granting_memberships
+
+    GrantingProduct:
+      type: object
+      description: A product purchase that grants access to content
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Product ID
+        name:
+          type: string
+          description: Product name
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When access expires (null = lifetime access)
+      required:
+        - id
+        - name
+
+    GrantingMembership:
+      type: object
+      description: A membership purchase that grants access to content
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Membership ID
+        name:
+          type: string
+          description: Membership name
+        expires_at:
+          type: string
+          format: date-time
+          nullable: true
+          description: When access expires (null = lifetime access)
+      required:
+        - id
+        - name
 
     UserProgress:
       type: object

@@ -326,9 +326,11 @@ resource "aws_db_proxy_default_target_group" "main" {
   db_proxy_name = aws_db_proxy.main[0].name
 
   connection_pool_config {
-    connection_borrow_timeout    = 120
-    max_connections_percent      = 100
-    max_idle_connections_percent = 50
+    connection_borrow_timeout    = 120  # Time to wait for connection from pool
+    init_query                   = ""   # No custom init query
+    max_connections_percent      = 100  # Use 100% of max connections
+    max_idle_connections_percent = 50   # Keep 50% connections idle for reuse
+    session_pinning_filters      = []   # Don't pin sessions (allow multiplexing)
   }
 }
 

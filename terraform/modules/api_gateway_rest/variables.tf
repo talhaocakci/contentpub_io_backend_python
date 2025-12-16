@@ -49,6 +49,19 @@ variable "crud_routes" {
   default = {}
 }
 
+variable "subresource_routes" {
+  description = "Map of sub-resource routes under entity/{id} (e.g., /contents/{id}/offerings)"
+  type = map(object({
+    parent_resource_key  = string              # Key from crud_routes (e.g., "contents")
+    path_part            = string              # Sub-resource path (e.g., "offerings")
+    methods              = list(string)        # e.g., ["GET"]
+    lambda_invoke_arn    = string
+    lambda_function_name = string
+    requires_auth        = optional(bool, false)
+  }))
+  default = {}
+}
+
 variable "user_routes" {
   description = "Map of authenticated user routes under /user prefix"
   type = map(object({
@@ -57,6 +70,19 @@ variable "user_routes" {
     lambda_invoke_arn    = string
     lambda_function_name = string
     has_id_param         = optional(bool, false)
+    has_nested_params    = optional(bool, false)  # For nested paths like /user/access/{app-slug}/{content-id}
+  }))
+  default = {}
+}
+
+variable "user_subresource_routes" {
+  description = "Map of sub-resource routes under user routes with ID (e.g., /user/memberships/{id}/cancel)"
+  type = map(object({
+    parent_route_key     = string              # Key from user_routes (e.g., "memberships")
+    path_part            = string              # Sub-resource path (e.g., "cancel")
+    methods              = list(string)        # e.g., ["POST"]
+    lambda_invoke_arn    = string
+    lambda_function_name = string
   }))
   default = {}
 }
@@ -69,6 +95,17 @@ variable "admin_routes" {
     lambda_invoke_arn    = string
     lambda_function_name = string
     has_id_param         = optional(bool, true)  # Whether to create /{id} child resource
+  }))
+  default = {}
+}
+
+variable "admin_nested_routes" {
+  description = "Map of nested admin routes under /admin prefix (e.g., /admin/stripe/connect)"
+  type = map(object({
+    path_segments        = list(string)  # e.g., ["stripe", "connect"] for /admin/stripe/connect
+    methods              = list(string)  # e.g., ["GET", "POST"]
+    lambda_invoke_arn    = string
+    lambda_function_name = string
   }))
   default = {}
 }

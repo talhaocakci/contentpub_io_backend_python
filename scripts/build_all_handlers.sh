@@ -19,6 +19,11 @@ HANDLERS=(
     "coupons"
     "purchases"
     "user"
+    "applications"
+    "uploads"
+    "migrate"
+    "storefront"
+    "pre_token"
 )
 
 # Copy shared module to each handler for packaging

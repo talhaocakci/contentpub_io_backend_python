@@ -27,6 +27,7 @@ variable "lambda_integrations" {
     route_key            = string
     lambda_invoke_arn    = string
     lambda_function_name = string
+    requires_auth        = optional(bool, true)  # Defaults to true, set false for public routes
   }))
   default = {}
 }
@@ -60,7 +61,7 @@ variable "cors_allow_credentials" {
 variable "cors_allow_headers" {
   description = "Allowed headers in CORS requests"
   type        = list(string)
-  default     = ["Content-Type", "Authorization", "X-Amz-Date", "X-Api-Key", "X-Amz-Security-Token"]
+  default     = ["Content-Type", "Authorization", "X-Amz-Date", "X-Api-Key", "X-Amz-Security-Token", "X-Application-Id", "X-Content-Id"]
 }
 
 variable "cors_allow_methods" {
