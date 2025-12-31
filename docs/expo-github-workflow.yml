@@ -1,0 +1,91 @@
+# GitHub Actions Workflow for Expo Web Deployment with OIDC
+# 
+# IMPORTANT: Copy this file to your Expo repository at:
+# .github/workflows/deploy.yml
+#
+# Then configure GitHub Secrets (Settings → Secrets → Actions):
+# - AWS_ROLE_ARN (from terraform output: github_actions_role_arn)
+# - S3_BUCKET_NAME (from terraform output: expo_web_bucket_name)
+# - CLOUDFRONT_DISTRIBUTION_ID (from terraform output: expo_web_cloudfront_id)
+# - CUSTOM_DOMAIN (your domain, e.g., app.yourdomain.com)
+# - API_URL (your backend API URL)
+#
+# Also configure GitHub Repository permissions:
+# Settings → Actions → General → Workflow permissions:
+# - Enable "Read and write permissions"
+# - Enable "Allow GitHub Actions to create and approve pull requests"
+
+name: Deploy to S3 + CloudFront
+
+on:
+  push:
+    branches:
+      - main
+      - production
+  workflow_dispatch:  # Manual trigger
+
+# Required for OIDC authentication
+permissions:
+  id-token: write   # Required for requesting the JWT
+  contents: read    # Required for actions/checkout
+
+env:
+  NODE_VERSION: '18'
+  AWS_REGION: 'us-east-1'
+
+jobs:
+  deploy:
+    name: Build and Deploy
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build Expo web
+        run: npx expo export:web
+        env:
+          # Add any environment variables your app needs
+          EXPO_PUBLIC_API_URL: ${{ secrets.API_URL }}
+
+      - name: Configure AWS credentials via OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Sync to S3
+        run: |
+          # Sync all files except index.html with long cache
+          aws s3 sync web-build/ s3://${{ secrets.S3_BUCKET_NAME }} \
+            --delete \
+            --cache-control "public,max-age=31536000,immutable" \
+            --exclude "index.html" \
+            --exclude "asset-manifest.json"
+          
+          # Upload index.html separately with no-cache for instant updates
+          aws s3 cp web-build/index.html s3://${{ secrets.S3_BUCKET_NAME }}/index.html \
+            --cache-control "public,max-age=0,must-revalidate" \
+            --content-type "text/html"
+
+      - name: Invalidate CloudFront cache
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id ${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }} \
+            --paths "/*"
+
+      - name: Deployment summary
+        run: |
+          echo "🚀 Deployed to: https://${{ secrets.CUSTOM_DOMAIN }}"
+          echo "📦 S3 Bucket: ${{ secrets.S3_BUCKET_NAME }}"
+          echo "🌐 CloudFront: ${{ secrets.CLOUDFRONT_DISTRIBUTION_ID }}"
+

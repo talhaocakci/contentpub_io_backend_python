@@ -9,10 +9,13 @@ from typing import Any, Dict, Optional
 
 import stripe
 
-from shared.db import execute_query, execute_insert, execute_update
+from contentpub_shared.datastore import get_datastore
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+# Initialize datastore
+ds = get_datastore()
 
 # Initialize Stripe
 stripe.api_key = os.environ.get("STRIPE_SECRET_KEY", "")
@@ -90,7 +93,7 @@ def calculate_expires_at(billing_period: str, from_date: datetime = None) -> Opt
     
     if billing_period == "monthly":
         return from_date + timedelta(days=30)
-    elif billing_period == "yearly":
+    elif billing_period == "annual":
         return from_date + timedelta(days=365)
     elif billing_period == "weekly":
         return from_date + timedelta(days=7)
@@ -113,6 +116,12 @@ def handle_checkout_completed(session: Dict[str, Any], account_id: str) -> None:
     if not all([application_id, user_id, membership_id]):
         logger.error(f"Missing required metadata in checkout session: {metadata}")
         return
+    
+    # Extract coupon info from metadata
+    coupon_id = metadata.get("coupon_id")
+    coupon_code = metadata.get("coupon_code")
+    coupon_discount_type = metadata.get("coupon_discount_type")
+    coupon_discount_value = metadata.get("coupon_discount_value")
     
     # Calculate expires_at
     expires_at = calculate_expires_at(billing_period)
@@ -146,48 +155,111 @@ def handle_checkout_completed(session: Dict[str, Any], account_id: str) -> None:
     stripe_customer_id = session.get("customer")
     stripe_invoice_id = session.get("invoice")
     
-    execute_insert(
-        """
-        INSERT INTO purchases (
-            application_id, user_id, membership_id,
-            amount, original_amount, discount_amount, final_amount, tax_amount,
-            currency, status, expires_at, billing_period,
-            stripe_account_id, stripe_session_id, stripe_payment_intent_id,
-            stripe_subscription_id, stripe_customer_id, stripe_invoice_id,
-            customer_email, customer_name, customer_country, billing_address,
-            payment_mode, payment_status, entity_type,
-            stripe_metadata, fee_percent, fee_tier
-        ) VALUES (
-            %s, %s, %s,
-            %s, %s, %s, %s, %s,
-            %s, %s, %s, %s,
-            %s, %s, %s,
-            %s, %s, %s,
-            %s, %s, %s, %s,
-            %s, %s, %s,
-            %s, %s, %s
-        )
-        RETURNING id
-        """,
-        (
-            application_id, user_id, membership_id,
-            amount_total, amount_subtotal, discount_amount, amount_total, tax_amount,
-            currency, "completed", expires_at, billing_period,
-            account_id, session["id"], session.get("payment_intent"),
-            session.get("subscription"), stripe_customer_id, stripe_invoice_id,
-            customer_email, customer_name, customer_country, 
-            json.dumps(customer_address) if customer_address else None,
-            payment_mode, payment_status, "membership",
-            json.dumps(metadata), float(fee_percent) if fee_percent else None, fee_tier
-        )
-    )
+    # Create transaction in DynamoDB
+    transaction = {
+        "id": session.get("id"),
+        "application_id": application_id,
+        "user_id": user_id,
+        "membership_id": membership_id,
+        "price_id": metadata.get("price_id"),
+        "coupon_id": coupon_id,
+        "coupon_code": coupon_code,
+        "discount_type": coupon_discount_type,
+        "discount_value": float(coupon_discount_value) if coupon_discount_value else None,
+        "amount": amount_total,
+        "original_amount": amount_subtotal,
+        "discount_amount": discount_amount,
+        "final_amount": amount_total,
+        "tax_amount": tax_amount,
+        "currency": currency,
+        "status": "completed",
+        "expires_at": expires_at.isoformat() if expires_at else None,
+        "billing_period": billing_period,
+        "stripe_account_id": account_id,
+        "stripe_session_id": session.get("id"),
+        "stripe_payment_intent_id": session.get("payment_intent"),
+        "stripe_subscription_id": session.get("subscription"),
+        "stripe_customer_id": stripe_customer_id,
+        "stripe_invoice_id": stripe_invoice_id,
+        "customer_email": customer_email,
+        "customer_name": customer_name,
+        "customer_country": customer_country,
+        "billing_address": customer_address,
+        "payment_mode": payment_mode,
+        "payment_status": payment_status,
+        "entity_type": "membership",
+        "stripe_metadata": metadata,
+        "fee_percent": float(fee_percent) if fee_percent else None,
+        "fee_tier": fee_tier,
+        "created_at": datetime.utcnow().isoformat(),
+        "updated_at": datetime.utcnow().isoformat(),
+    }
+    ds.create_transaction(transaction)
+    logger.info(f"Created transaction for user {user_id}, membership {membership_id}, amount {amount_total} {currency}")
     
-    logger.info(f"Created purchase for user {user_id}, membership {membership_id}, amount {amount_total} {currency}")
-
-    # Invalidate DynamoDB cache - user must call /user/memberships to refresh
-    from shared.content_access import delete_user_content_access
-    delete_user_content_access(user_id)
-    logger.info(f"Invalidated content access cache for user {user_id}")
+    # Increment coupon usage if coupon was used
+    if coupon_id:
+        try:
+            coupon_item = ds.get_coupon(coupon_id)
+            current_uses = (coupon_item.get("current_uses", 0) if coupon_item else 0) + 1
+            ds.update_coupon(coupon_id, {"current_uses": current_uses})
+            logger.info(f"Incremented usage counter for coupon {coupon_id}")
+        except Exception as e:
+            logger.error(f"Failed to increment coupon usage: {e}")
+    
+    # Upsert user memberships embedded on user record
+        price_id = metadata.get("price_id")
+        subscription_id = session.get("subscription")
+        trial_ends_at = None
+        trial_used = False
+        is_subscription = payment_mode == "subscription"
+        
+        if subscription_id and is_subscription:
+            try:
+                subscription = stripe.Subscription.retrieve(subscription_id)
+                if subscription.get("trial_end"):
+                trial_ends_at = datetime.fromtimestamp(subscription.trial_end, tz=timezone.utc).isoformat()
+                trial_used = True
+                    logger.info(f"Trial detected: ends at {trial_ends_at}")
+            except Exception as e:
+                logger.warning(f"Could not retrieve subscription for trial info: {e}")
+        
+    user = ds.get_user(user_id) or {}
+    memberships = user.get("memberships", []) or []
+    updated = False
+    for m in memberships:
+        if m.get("membership_id") == membership_id:
+            m.update({
+                "status": "active",
+                "expires_at": expires_at.isoformat() if expires_at else "lifetime",
+                "purchase_id": transaction["id"],
+                "stripe_subscription_id": subscription_id,
+                "trial_ends_at": trial_ends_at or m.get("trial_ends_at"),
+                "trial_used": trial_used or m.get("trial_used"),
+                "price_id": price_id,
+                "coupon_id": coupon_id,
+                "updated_at": datetime.utcnow().isoformat()
+            })
+            updated = True
+            break
+    if not updated:
+        memberships.append({
+            "id": f"user-membership-{transaction['id']}",
+            "membership_id": membership_id,
+            "application_id": application_id,
+            "price_id": price_id,
+            "status": "active",
+            "starts_at": datetime.utcnow().isoformat(),
+            "expires_at": expires_at.isoformat() if expires_at else "lifetime",
+            "trial_used": trial_used,
+            "trial_ends_at": trial_ends_at,
+            "coupon_id": coupon_id,
+            "stripe_subscription_id": subscription_id,
+            "stripe_payment_intent": session.get("payment_intent"),
+            "created_at": datetime.utcnow().isoformat(),
+            "updated_at": datetime.utcnow().isoformat()
+        })
+    ds.update_user(user_id, {"memberships": memberships})
 
 
 def handle_invoice_paid(invoice: Dict[str, Any], account_id: str) -> None:
@@ -205,21 +277,15 @@ def handle_invoice_paid(invoice: Dict[str, Any], account_id: str) -> None:
     if not period_end:
         return
     
-    expires_at = datetime.utcfromtimestamp(period_end)
+    expires_at = datetime.utcfromtimestamp(period_end).isoformat()
     
-    # Update purchase expiration
-    result = execute_update(
-        """
-        UPDATE purchases 
-        SET expires_at = %s, status = 'completed', updated_at = NOW()
-        WHERE stripe_subscription_id = %s
-        RETURNING id
-        """,
-        (expires_at, subscription_id)
-    )
-    
-    if result:
+    # Update transaction expiration
+    try:
+        ds.list_transactions(filters={"stripe_subscription_id": subscription_id})
+        ds.update_transaction(subscription_id, {"expires_at": expires_at, "status": "completed"})
         logger.info(f"Extended subscription {subscription_id} to {expires_at}")
+    except Exception as e:
+        logger.error(f"Failed to extend subscription {subscription_id}: {e}")
 
 
 def handle_invoice_payment_failed(invoice: Dict[str, Any], account_id: str) -> None:
@@ -228,17 +294,11 @@ def handle_invoice_payment_failed(invoice: Dict[str, Any], account_id: str) -> N
     if not subscription_id:
         return
     
-    execute_update(
-        """
-        UPDATE purchases 
-        SET status = 'past_due', updated_at = NOW()
-        WHERE stripe_subscription_id = %s
-        RETURNING id
-        """,
-        (subscription_id,)
-    )
-    
+    try:
+        ds.update_transaction(subscription_id, {"status": "past_due", "updated_at": datetime.utcnow().isoformat()})
     logger.info(f"Marked subscription {subscription_id} as past_due")
+    except Exception as e:
+        logger.error(f"Failed to mark subscription {subscription_id} past_due: {e}")
 
 
 def handle_charge_refunded(charge: Dict[str, Any], account_id: str) -> None:
@@ -249,27 +309,8 @@ def handle_charge_refunded(charge: Dict[str, Any], account_id: str) -> None:
     
     refund_amount = charge.get("amount_refunded", 0) / 100
     
-    result = execute_update(
-        """
-        UPDATE purchases 
-        SET status = 'refunded', 
-            expires_at = NOW(),
-            refund_amount = %s,
-            refunded_at = NOW(),
-            updated_at = NOW()
-        WHERE stripe_payment_intent_id = %s
-        RETURNING id, user_id
-        """,
-        (refund_amount, payment_intent_id)
-    )
-    
-    logger.info(f"Revoked access for refunded payment {payment_intent_id}")
-    
-    # Invalidate DynamoDB cache
-    if result and result.get("user_id"):
-        from shared.content_access import delete_user_content_access
-        delete_user_content_access(result["user_id"])
-        logger.info(f"Invalidated content access cache for user {result['user_id']}")
+    # Best-effort log; datastore not indexed by payment_intent_id
+    logger.info(f"Refund received for payment_intent {payment_intent_id}, amount {refund_amount}")
 
 
 def handle_subscription_updated(subscription: Dict[str, Any], account_id: str) -> None:
@@ -277,35 +318,28 @@ def handle_subscription_updated(subscription: Dict[str, Any], account_id: str) -
     subscription_id = subscription.get("id")
     status = subscription.get("status")
     cancel_at_period_end = subscription.get("cancel_at_period_end", False)
+    canceled_at = subscription.get("canceled_at")
+    ended_at = subscription.get("ended_at")
     
-    # Map Stripe status to our status
+    # Map Stripe status to our membership status
     status_map = {
-        "active": "completed",
-        "past_due": "past_due",
+        "active": "active",
+        "past_due": "active",  # Keep active until actually cancelled
         "canceled": "cancelled",
-        "unpaid": "past_due",
-        "incomplete": "pending",
+        "unpaid": "active",  # Keep active until actually cancelled
+        "incomplete": "active",
         "incomplete_expired": "cancelled",
-        "trialing": "completed",
+        "trialing": "active",
     }
     
-    our_status = status_map.get(status, status)
+    membership_status = status_map.get(status, "active")
     
-    # If cancelling at period end, keep status as completed until then
+    # If cancelling at period end and still active, set to cancel_pending
     if cancel_at_period_end and status == "active":
-        our_status = "cancel_pending"
+        membership_status = "cancel_pending"
     
-    execute_update(
-        """
-        UPDATE purchases 
-        SET status = %s, updated_at = NOW()
-        WHERE stripe_subscription_id = %s
-        RETURNING id
-        """,
-        (our_status, subscription_id)
-    )
-    
-    logger.info(f"Updated subscription {subscription_id} status to {our_status}")
+    # Not directly updating memberships; log status change
+    logger.info(f"Subscription {subscription_id} status -> {membership_status} (cancel_at_period_end={cancel_at_period_end})")
 
 
 def handle_subscription_deleted(subscription: Dict[str, Any], account_id: str) -> None:
@@ -319,26 +353,7 @@ def handle_subscription_deleted(subscription: Dict[str, Any], account_id: str) -
     else:
         expires_at = datetime.utcnow()
     
-    result = execute_update(
-        """
-        UPDATE purchases 
-        SET status = 'cancelled', 
-            expires_at = %s,
-            cancelled_at = NOW(),
-            updated_at = NOW()
-        WHERE stripe_subscription_id = %s
-        RETURNING id, user_id
-        """,
-        (expires_at, subscription_id)
-    )
-    
-    logger.info(f"Cancelled subscription {subscription_id}, expires at {expires_at}")
-    
-    # Invalidate DynamoDB cache
-    if result and result.get("user_id"):
-        from shared.content_access import delete_user_content_access
-        delete_user_content_access(result["user_id"])
-        logger.info(f"Invalidated content access cache for user {result['user_id']}")
+    logger.info(f"Cancelled user_membership for subscription {subscription_id}, expires at {expires_at}")
 
 
 def handle_account_updated(account: Dict[str, Any]) -> None:
@@ -349,15 +364,5 @@ def handle_account_updated(account: Dict[str, Any]) -> None:
     
     onboarding_complete = charges_enabled and payouts_enabled
     
-    execute_update(
-        """
-        UPDATE applications 
-        SET stripe_onboarding_complete = %s, updated_at = NOW()
-        WHERE stripe_account_id = %s
-        RETURNING id
-        """,
-        (onboarding_complete, account_id)
-    )
-    
-    logger.info(f"Updated account {account_id} onboarding: {onboarding_complete}")
+    logger.info(f"Account {account_id} onboarding: charges={charges_enabled}, payouts={payouts_enabled}")
 

@@ -7,17 +7,21 @@ import logging
 import os
 from decimal import Decimal
 from typing import Any, Dict
+from datetime import datetime, timezone, timedelta
 
 import stripe
 
-from shared.db import execute_query, execute_update
-from shared.response import success_response, error_response
-from shared.application import get_application_id
-from shared.auth import get_user_id
-from shared.fee_config import get_fee_percent, can_use_payments
+from contentpub_shared.datastore import get_datastore
+from contentpub_shared.response import success_response, error_response
+from contentpub_shared.application import get_application_id
+from contentpub_shared.auth import get_user_id
+from contentpub_shared.fee_config import get_fee_percent, can_use_payments
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+# Initialize datastore
+ds = get_datastore()
 
 # Initialize Stripe with platform's API key
 stripe.api_key = os.environ.get("STRIPE_SECRET_KEY", "")
@@ -72,18 +76,7 @@ def create_checkout_session(event: Dict[str, Any]) -> Dict[str, Any]:
         )
     
     # Get application with payment settings
-    application = execute_query(
-        """
-        SELECT 
-            id, name, 
-            stripe_account_id, stripe_onboarding_complete,
-            stripe_mode, approval_status, fee_tier,
-            custom_platform_fee_percent, custom_connect_fee_percent
-        FROM applications WHERE id = %s
-        """,
-        (application_id,),
-        fetch_one=True
-    )
+    application = ds.get_application(application_id)
     
     if not application:
         return error_response("Application not found", 404)
@@ -126,45 +119,43 @@ def create_checkout_session(event: Dict[str, Any]) -> Dict[str, Any]:
     # Get price details for membership
     logger.info(f"Looking up price: price_id={price_id}, membership_id={membership_id}, application_id={application_id}")
     
-    price = execute_query(
-        """
-        SELECT mp.*, m.name as product_name, m.stripe_product_id, m.status as membership_status
-        FROM membership_prices mp
-        JOIN memberships m ON m.id = mp.membership_id
-        WHERE mp.id = %s AND m.id = %s AND m.application_id = %s 
-        AND m.status = 'published' AND mp.status = 'active'
-        """,
-        (price_id, membership_id, application_id),
-        fetch_one=True
-    )
+    membership = ds.get_membership(membership_id)
+    if not membership or membership.get("application_id") != application_id or membership.get("status") != "published":
+        return error_response("Membership not found or not published", 404)
     
+    price = None
+    for p in membership.get("prices", []) or []:
+        if str(p.get("id")) == str(price_id):
+            price = p
+            break
     if not price:
-        # Debug: check what exists
-        debug_info = execute_query(
-            """
-            SELECT mp.id as price_id, m.id as membership_id, m.application_id, m.status, m.name
-            FROM membership_prices mp
-            JOIN memberships m ON m.id = mp.membership_id
-            WHERE mp.id = %s
-            """,
-            (price_id,),
-            fetch_one=True
-        )
-        logger.error(f"Price not found. Debug info: {debug_info}, expected app_id: {application_id}")
+        logger.error(f"Price not found for membership {membership_id} in app {application_id}")
         return error_response("Price not found or membership not published", 404)
     
     if not price.get("stripe_price_id"):
-        return error_response("Price not synced to Stripe. Please update the product.", 400)
+        return error_response("Price not synced to Stripe. Please update the membership.", 400)
     
     # Get or create Stripe customer
-    user = execute_query(
-        "SELECT id, email, name, stripe_customer_ids FROM users WHERE id = %s",
-        (user_id,),
-        fetch_one=True
-    )
+    user = ds.get_user(user_id)
     
     if not user:
         return error_response("User not found", 404)
+    
+    # Check if user has already used trial for this membership
+    memberships_embedded = user.get("memberships", []) or []
+    has_used_trial = any(
+        m.get("membership_id") == membership_id and m.get("trial_used")
+        for m in memberships_embedded
+    )
+    trial_period_days = price.get("trial_period_days", 0)
+    
+    # Only apply trial if user hasn't used it before
+    apply_trial = trial_period_days > 0 and not has_used_trial
+    
+    # Extract billing_period for coupon validation
+    billing_period = price.get("billing_period")
+    
+    logger.info(f"Trial check: trial_period_days={trial_period_days}, has_used_trial={has_used_trial}, apply_trial={apply_trial}, billing_period={billing_period}")
     
     try:
         # Determine customer ID based on mode
@@ -183,10 +174,7 @@ def create_checkout_session(event: Dict[str, Any]) -> Dict[str, Any]:
                 )
                 customer_id = customer.id
                 stripe_customer_ids[stripe_account_id] = customer_id
-                execute_update(
-                    "UPDATE users SET stripe_customer_ids = %s WHERE id = %s RETURNING id",
-                    (json.dumps(stripe_customer_ids), user_id)
-                )
+                ds.update_user(user_id, {"stripe_customer_ids": stripe_customer_ids})
                 logger.info(f"Created Stripe customer {customer_id} on connected account")
         else:
             # For platform mode, customer is on platform account
@@ -200,10 +188,7 @@ def create_checkout_session(event: Dict[str, Any]) -> Dict[str, Any]:
                 )
                 customer_id = customer.id
                 stripe_customer_ids["platform"] = customer_id
-                execute_update(
-                    "UPDATE users SET stripe_customer_ids = %s WHERE id = %s RETURNING id",
-                    (json.dumps(stripe_customer_ids), user_id)
-                )
+                ds.update_user(user_id, {"stripe_customer_ids": stripe_customer_ids})
                 logger.info(f"Created Stripe customer {customer_id} on platform account")
         
         # Build checkout session params
@@ -241,22 +226,83 @@ def create_checkout_session(event: Dict[str, Any]) -> Dict[str, Any]:
             else:
                 session_params["payment_intent_data"] = fee_data
         
+        # Add trial period to subscription if applicable
+        if is_subscription and apply_trial:
+            if "subscription_data" not in session_params:
+                session_params["subscription_data"] = {}
+            
+            session_params["subscription_data"]["trial_period_days"] = trial_period_days
+            
+            # Add to metadata for webhook
+            session_params["metadata"]["trial_period_days"] = str(trial_period_days)
+            trial_ends_at = datetime.now(timezone.utc) + timedelta(days=trial_period_days)
+            session_params["metadata"]["trial_ends_at"] = trial_ends_at.isoformat()
+            
+            logger.info(f"Applied trial: {trial_period_days} days, ends at {trial_ends_at.isoformat()}")
+        
         # Handle coupon
         if coupon_code:
-            coupon = execute_query(
-                """
-                SELECT stripe_promotion_code_id FROM coupons 
-                WHERE code = %s AND application_id = %s 
-                AND (valid_until IS NULL OR valid_until > NOW())
-                AND (max_uses IS NULL OR current_uses < max_uses)
-                """,
-                (coupon_code, application_id),
-                fetch_one=True
-            )
-            if coupon and coupon.get("stripe_promotion_code_id"):
-                session_params["discounts"] = [{"promotion_code": coupon["stripe_promotion_code_id"]}]
-            else:
-                session_params["allow_promotion_codes"] = True
+            coupon = ds.get_coupon_by_code(application_id, coupon_code.upper())
+            
+            if not coupon:
+                return error_response("Invalid coupon code for this membership and billing period", 400)
+            
+            # Validate coupon status and dates
+            if coupon.get("status") != "published":
+                return error_response("Invalid coupon code for this membership and billing period", 400)
+            valid_from = coupon.get("valid_from")
+            valid_until = coupon.get("valid_until")
+            now = datetime.now(timezone.utc)
+            if valid_from and datetime.fromisoformat(str(valid_from).replace("Z", "+00:00")) > now:
+                return error_response("Coupon is not yet valid", 400)
+            if valid_until and datetime.fromisoformat(str(valid_until).replace("Z", "+00:00")) < now:
+                return error_response("Coupon has expired", 400)
+            if coupon.get("max_uses") and coupon.get("current_uses", 0) >= coupon["max_uses"]:
+                return error_response("Coupon usage limit reached", 400)
+            if coupon.get("billing_period") and coupon.get("billing_period") != billing_period:
+                return error_response("Invalid coupon code for this membership and billing period", 400)
+            applies_all = coupon.get("applies_to", "all") == "all"
+            applies_membership = coupon.get("applies_to") == "membership" and membership_id in (coupon.get("membership_ids") or [])
+            if not (applies_all or applies_membership):
+                return error_response("Invalid coupon code for this membership and billing period", 400)
+            
+            # Sync to Stripe if not already synced
+            if not coupon.get("stripe_promotion_code_id"):
+                from contentpub_shared.stripe_utils import sync_coupon_to_stripe
+                
+                logger.info(f"Coupon {coupon['code']} not synced to Stripe, syncing now...")
+                
+                try:
+                    stripe_coupon_id, stripe_promo_id, is_new = sync_coupon_to_stripe(
+                        coupon,
+                        stripe_account_id if use_connected_account else None
+                    )
+                    
+                    # Update database with Stripe IDs
+                    ds.update_coupon(coupon["id"], {
+                        "stripe_coupon_id": stripe_coupon_id,
+                        "stripe_promotion_code_id": stripe_promo_id
+                    })
+                    
+                    # Update local coupon object
+                    coupon["stripe_coupon_id"] = stripe_coupon_id
+                    coupon["stripe_promotion_code_id"] = stripe_promo_id
+                    
+                    logger.info(f"Synced coupon to Stripe: {stripe_coupon_id}, promo: {stripe_promo_id}")
+                except Exception as e:
+                    logger.error(f"Failed to sync coupon to Stripe: {e}")
+                    return error_response(f"Failed to sync coupon to Stripe: {str(e)}", 500)
+            
+            # Apply coupon to session
+            session_params["discounts"] = [{"promotion_code": coupon["stripe_promotion_code_id"]}]
+            
+            # Store coupon info in metadata for webhook
+            session_params["metadata"]["coupon_id"] = str(coupon["id"])
+            session_params["metadata"]["coupon_code"] = coupon["code"]
+            session_params["metadata"]["coupon_discount_type"] = coupon["discount_type"]
+            session_params["metadata"]["coupon_discount_value"] = str(coupon["discount_value"])
+            
+            logger.info(f"Applied coupon {coupon['code']} to checkout session")
         
         # Create checkout session
         if use_connected_account:

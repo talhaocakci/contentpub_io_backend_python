@@ -1,0 +1,2156 @@
+openapi: 3.0.3
+info:
+  title: Contentpub HTTP API
+  version: "1.0.0"
+servers:
+  - url: https://{apiId}.execute-api.{region}.amazonaws.com/{stage}
+    variables:
+      apiId:
+        default: api-id
+      region:
+        default: us-east-1
+      stage:
+        default: v1
+tags:
+  - name: Public
+  - name: User
+  - name: Admin
+paths:
+  /signed-url:
+    get:
+      tags: [Public]
+      summary: Get signed URL (legacy)
+      security:
+        - cognitoAuthorizer: []
+      parameters:
+        - in: query
+          name: bucket
+          schema: { type: string, enum: [public, private] }
+        - in: query
+          name: folder
+          schema: { type: string }
+        - in: query
+          name: object_name
+          schema: { type: string }
+        - in: query
+          name: operation
+          schema: { type: string, enum: [get, put] }
+        - in: query
+          name: expiry
+          schema: { type: integer }
+      responses:
+        '200':
+          description: Signed URL response
+      x-amazon-apigateway-integration:
+        type: aws_proxy
+        httpMethod: POST
+        uri: ${signed_url_lambda_arn}
+        payloadFormatVersion: "2.0"
+
+  /signed-url/access:
+    get:
+      tags: [Public]
+      summary: Get signed URL by key
+      security:
+        - cognitoAuthorizer: []
+      parameters:
+        - in: query
+          name: key
+          schema: { type: string }
+        - in: query
+          name: bucket
+          schema: { type: string, enum: [public, private] }
+      responses:
+        '200':
+          description: Signed URL response
+      x-amazon-apigateway-integration:
+        type: aws_proxy
+        httpMethod: POST
+        uri: ${signed_url_lambda_arn}
+        payloadFormatVersion: "2.0"
+
+  /products:
+    get:
+      tags: [Public]
+      summary: List products (public)
+      responses:
+        '200': { $ref: '#/components/responses/ProductListResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${products_lambda_arn}, payloadFormatVersion: "2.0" }
+    post:
+      tags: [Admin]
+      summary: Create product (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      responses:
+        '200': { $ref: '#/components/responses/ProductResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${products_lambda_arn}, payloadFormatVersion: "2.0" }
+  /products/{id}:
+    get:
+      tags: [Public]
+      summary: Get product
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/ProductResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${products_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [Admin]
+      summary: Update product (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/ProductResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${products_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [Admin]
+      summary: Delete product (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${products_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /courses:
+    get:
+      tags: [Public]
+      summary: List courses (public)
+      responses:
+        '200': { $ref: '#/components/responses/CourseListResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+    post:
+      tags: [Admin]
+      summary: Create course (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CourseCreate' }
+      responses:
+        '200': { $ref: '#/components/responses/CourseResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+  /courses/{id}:
+    get:
+      tags: [Public]
+      summary: Get course
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer }
+        - in: query
+          name: page_size
+          schema: { type: integer }
+      responses:
+        '200': { $ref: '#/components/responses/CourseResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [Admin]
+      summary: Update course (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CourseUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/CourseResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [Admin]
+      summary: Delete course (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /contents:
+    get:
+      tags: [Public]
+      summary: List contents (public)
+      responses:
+        '200': { $ref: '#/components/responses/ContentListResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${contents_lambda_arn}, payloadFormatVersion: "2.0" }
+    post:
+      tags: [Admin]
+      summary: Create content (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      responses:
+        '200': { $ref: '#/components/responses/ContentResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${contents_lambda_arn}, payloadFormatVersion: "2.0" }
+  /contents/{id}:
+    get:
+      tags: [Public]
+      summary: Get content
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/ContentResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${contents_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [Admin]
+      summary: Update content (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/ContentResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${contents_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [Admin]
+      summary: Delete content (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${contents_lambda_arn}, payloadFormatVersion: "2.0" }
+  /contents/{id}/offerings:
+    get:
+      tags: [Public]
+      summary: Get memberships offering this content
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/MembershipListResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${contents_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /memberships:
+    get:
+      tags: [Public]
+      summary: List memberships
+      responses:
+        '200': { $ref: '#/components/responses/MembershipListResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${memberships_lambda_arn}, payloadFormatVersion: "2.0" }
+    post:
+      tags: [Admin]
+      summary: Create membership (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      responses:
+        '200': { $ref: '#/components/responses/MembershipResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${memberships_lambda_arn}, payloadFormatVersion: "2.0" }
+  /memberships/{id}:
+    get:
+      tags: [Public]
+      summary: Get membership
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/MembershipResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${memberships_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [Admin]
+      summary: Update membership (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/MembershipResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${memberships_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [Admin]
+      summary: Delete membership (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${memberships_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /coupons/validate:
+    get:
+      tags: [Public]
+      summary: Validate coupon
+      parameters:
+        - in: query
+          name: code
+          schema: { type: string }
+        - in: query
+          name: membership_id
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/CouponResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${coupons_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /coupons:
+    get:
+      tags: [Public]
+      summary: List coupons (public)
+      responses:
+        '200': { $ref: '#/components/responses/CouponListResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${coupons_lambda_arn}, payloadFormatVersion: "2.0" }
+    post:
+      tags: [Admin]
+      summary: Create coupon (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      responses:
+        '200': { $ref: '#/components/responses/CouponResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${coupons_lambda_arn}, payloadFormatVersion: "2.0" }
+  /coupons/{id}:
+    get:
+      tags: [Public]
+      summary: Get coupon
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/CouponResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${coupons_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [Admin]
+      summary: Update coupon (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/CouponResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${coupons_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [Admin]
+      summary: Delete coupon (admin)
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${coupons_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /storefront/{slug}:
+    get:
+      tags: [Public]
+      summary: Get storefront by slug
+      parameters: [{ in: path, name: slug, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/ContentListResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${storefront_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /applications/by-slug/{slug}:
+    get:
+      tags: [Public]
+      summary: Get application by slug
+      parameters: [{ in: path, name: slug, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/ApplicationResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${applications_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /user/purchases:
+    get:
+      tags: [User]
+      summary: Get user purchases
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: false
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/PaginatedTransactionsResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${user_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /user/memberships:
+    get:
+      tags: [User]
+      summary: Get user memberships
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: false
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/MembershipsResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${user_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /user/memberships/{id}/cancel:
+    post:
+      tags: [User]
+      summary: Cancel user membership
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${user_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /user/access/{app-slug}/{content-id}:
+    get:
+      tags: [User]
+      summary: Check user access to content
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: path
+          name: app-slug
+          required: true
+          schema: { type: string }
+        - in: path
+          name: content-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/AccessCheckResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${user_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /user/progress:
+    get:
+      tags: [User]
+      summary: List user progress
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: false
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/PaginatedProgressResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${user_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /user/progress/{id}:
+    get:
+      tags: [User]
+      summary: Get user progress
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/ProgressResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${user_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [User]
+      summary: Update user progress
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ProgressUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/ProgressResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${user_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/products:
+    get:
+      tags: [Admin]
+      summary: Admin list products
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/ListSuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${products_lambda_arn}, payloadFormatVersion: "2.0" }
+    post:
+      tags: [Admin]
+      summary: Admin create product
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${products_lambda_arn}, payloadFormatVersion: "2.0" }
+  /admin/products/{id}:
+    get:
+      tags: [Admin]
+      summary: Admin get product
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${products_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [Admin]
+      summary: Admin update product
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${products_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [Admin]
+      summary: Admin delete product
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${products_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/courses:
+    get:
+      tags: [Admin]
+      summary: Admin list courses
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/ListSuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+    post:
+      tags: [Admin]
+      summary: Admin create course
+      security: [ { cognitoAuthorizer: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CourseCreate' }
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+  /admin/courses/{id}:
+    get:
+      tags: [Admin]
+      summary: Admin get course
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: query
+          name: page
+          schema: { type: integer }
+        - in: query
+          name: page_size
+          schema: { type: integer }
+      responses:
+        '200': { $ref: '#/components/responses/CourseResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [Admin]
+      summary: Admin update course
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CourseUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/CourseResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [Admin]
+      summary: Admin delete course
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/courses/{id}/curriculum:
+    put:
+      tags: [Admin]
+      summary: Replace entire course curriculum
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CurriculumReplace' }
+      responses:
+        '200': { $ref: '#/components/responses/CourseResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/courses/{id}/curriculum/reorder:
+    put:
+      tags: [Admin]
+      summary: Reorder course curriculum
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CurriculumReorder' }
+      responses:
+        '200': { $ref: '#/components/responses/CourseResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/courses/{id}/curriculum/{itemId}:
+    put:
+      tags: [Admin]
+      summary: Update a single curriculum item (no reorder)
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: itemId
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CurriculumItemUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/CourseResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${courses_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/contents:
+    get:
+      tags: [Admin]
+      summary: Admin list contents
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/ListSuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${contents_lambda_arn}, payloadFormatVersion: "2.0" }
+    post:
+      tags: [Admin]
+      summary: Admin create content
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${contents_lambda_arn}, payloadFormatVersion: "2.0" }
+  /admin/contents/{id}:
+    get:
+      tags: [Admin]
+      summary: Admin get content
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${contents_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [Admin]
+      summary: Admin update content
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${contents_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [Admin]
+      summary: Admin delete content
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${contents_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/memberships:
+    get:
+      tags: [Admin]
+      summary: Admin list memberships
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/ListSuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${memberships_lambda_arn}, payloadFormatVersion: "2.0" }
+    post:
+      tags: [Admin]
+      summary: Admin create membership
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${memberships_lambda_arn}, payloadFormatVersion: "2.0" }
+  /admin/memberships/{id}:
+    get:
+      tags: [Admin]
+      summary: Admin get membership
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${memberships_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [Admin]
+      summary: Admin update membership
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${memberships_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [Admin]
+      summary: Admin delete membership
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${memberships_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/coupons:
+    get:
+      tags: [Admin]
+      summary: Admin list coupons
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/ListSuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${coupons_lambda_arn}, payloadFormatVersion: "2.0" }
+    post:
+      tags: [Admin]
+      summary: Admin create coupon
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${coupons_lambda_arn}, payloadFormatVersion: "2.0" }
+  /admin/coupons/{id}:
+    get:
+      tags: [Admin]
+      summary: Admin get coupon
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${coupons_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [Admin]
+      summary: Admin update coupon
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${coupons_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [Admin]
+      summary: Admin delete coupon
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${coupons_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/purchases:
+    get:
+      tags: [Admin]
+      summary: Admin list purchases
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/ListSuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${purchases_lambda_arn}, payloadFormatVersion: "2.0" }
+  /admin/purchases/{id}:
+    get:
+      tags: [Admin]
+      summary: Admin get purchase
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/TransactionResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${purchases_lambda_arn}, payloadFormatVersion: "2.0" }
+  /admin/purchases/{id}/refund:
+    post:
+      tags: [Admin]
+      summary: Admin refund purchase
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PurchaseRefund' }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${purchases_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/applications:
+    get:
+      tags: [Admin]
+      summary: Admin list applications
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: false
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/ApplicationListResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${applications_lambda_arn}, payloadFormatVersion: "2.0" }
+    post:
+      tags: [Admin]
+      summary: Admin create application
+      security: [ { cognitoAuthorizer: [] } ]
+      responses:
+        '200': { $ref: '#/components/responses/ApplicationResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${applications_lambda_arn}, payloadFormatVersion: "2.0" }
+  /admin/applications/{id}:
+    get:
+      tags: [Admin]
+      summary: Admin get application
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: false
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/ApplicationResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${applications_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [Admin]
+      summary: Admin update application
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: false
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/ApplicationResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${applications_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [Admin]
+      summary: Admin delete application
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: false
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${applications_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/applications/{id}/set-tier:
+    put:
+      tags: [Admin]
+      summary: Set tier
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${applications_lambda_arn}, payloadFormatVersion: "2.0" }
+  /admin/applications/{id}/stripe-mode:
+    put:
+      tags: [Admin]
+      summary: Set stripe mode
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${applications_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /uploads:
+    post:
+      tags: [User]
+      summary: Initiate upload
+      security: [ { cognitoAuthorizer: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UploadInitiate' }
+      responses:
+        '200': { $ref: '#/components/responses/UploadResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${uploads_lambda_arn}, payloadFormatVersion: "2.0" }
+    get:
+      tags: [User]
+      summary: List uploads
+      security: [ { cognitoAuthorizer: [] } ]
+      responses:
+        '200': { $ref: '#/components/responses/UploadListResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${uploads_lambda_arn}, payloadFormatVersion: "2.0" }
+  /uploads/{id}:
+    get:
+      tags: [User]
+      summary: Get upload
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/UploadResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${uploads_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [User]
+      summary: Complete upload
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UploadComplete' }
+      responses:
+        '200': { $ref: '#/components/responses/UploadResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${uploads_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [User]
+      summary: Abort upload
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${uploads_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/uploads:
+    get:
+      tags: [Admin]
+      summary: Admin list uploads
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/UploadListResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${uploads_lambda_arn}, payloadFormatVersion: "2.0" }
+    post:
+      tags: [Admin]
+      summary: Admin initiate upload
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UploadInitiate' }
+      responses:
+        '200': { $ref: '#/components/responses/UploadResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${uploads_lambda_arn}, payloadFormatVersion: "2.0" }
+  /admin/uploads/{id}:
+    get:
+      tags: [Admin]
+      summary: Admin get upload
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/UploadResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${uploads_lambda_arn}, payloadFormatVersion: "2.0" }
+    put:
+      tags: [Admin]
+      summary: Admin complete upload
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/UploadComplete' }
+      responses:
+        '200': { $ref: '#/components/responses/UploadResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${uploads_lambda_arn}, payloadFormatVersion: "2.0" }
+    delete:
+      tags: [Admin]
+      summary: Admin abort upload
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+        '404': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${uploads_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/applications/{id}/approve:
+    post:
+      tags: [Admin]
+      summary: Approve application
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${applications_lambda_arn}, payloadFormatVersion: "2.0" }
+  /admin/applications/{id}/reject:
+    post:
+      tags: [Admin]
+      summary: Reject application
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+        - in: path
+          name: id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${applications_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/stripe/connect:
+    post:
+      tags: [Admin]
+      summary: Start Stripe Connect onboarding
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${stripe_connect_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /admin/stripe/connect/status:
+    get:
+      tags: [Admin]
+      summary: Get Stripe Connect status
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters:
+        - in: header
+          name: x-application-id
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${stripe_connect_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /checkout:
+    post:
+      tags: [User]
+      summary: Create checkout session
+      security: [ { cognitoAuthorizer: [] } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CheckoutCreate' }
+      responses:
+        '200': { $ref: '#/components/responses/CheckoutResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${checkout_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /purchases/{id}/cancel:
+    post:
+      tags: [User]
+      summary: Cancel purchase/subscription
+      security: [ { cognitoAuthorizer: [] } ]
+      parameters: [{ in: path, name: id, required: true, schema: { type: string } }]
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PurchaseCancel' }
+      responses:
+        '200': { $ref: '#/components/responses/SuccessResponse' }
+        '400': { $ref: '#/components/responses/ErrorResponse' }
+        '401': { $ref: '#/components/responses/ErrorResponse' }
+        '403': { $ref: '#/components/responses/ErrorResponse' }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${purchases_lambda_arn}, payloadFormatVersion: "2.0" }
+
+  /stripe-webhook:
+    post:
+      tags: [Public]
+      summary: Stripe webhook (signature validated)
+      responses: { '200': { description: OK } }
+      x-amazon-apigateway-integration: { type: aws_proxy, httpMethod: POST, uri: ${stripe_webhook_lambda_arn}, payloadFormatVersion: "2.0" }
+
+components:
+  securitySchemes:
+    cognitoAuthorizer:
+      type: apiKey
+      name: Authorization
+      in: header
+      x-amazon-apigateway-authorizer:
+        type: jwt
+        jwtConfiguration:
+          issuer: ${jwt_issuer}
+          audience:
+            - ${jwt_audience_web}
+            - ${jwt_audience_mobile}
+        identitySource: "$request.header.Authorization"
+  schemas:
+    StandardResponse:
+      type: object
+      properties:
+        success: { type: boolean }
+        data: { type: object, additionalProperties: true }
+        error: { type: string }
+    ListResponse:
+      type: object
+      properties:
+        success: { type: boolean }
+        data:
+          type: array
+          items: { type: object, additionalProperties: true }
+        count: { type: integer }
+        error: { type: string }
+    ErrorResponse:
+      allOf:
+        - $ref: '#/components/schemas/StandardResponse'
+      properties:
+        success:
+          type: boolean
+          enum: [false]
+    Pagination:
+      type: object
+      properties:
+        page: { type: integer }
+        page_size: { type: integer }
+        total_items: { type: integer }
+        total_pages: { type: integer }
+        has_next: { type: boolean }
+        has_prev: { type: boolean }
+    Transaction:
+      type: object
+      additionalProperties: true
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        application_id: { type: string }
+        membership_id: { type: string }
+        product_id: { type: string }
+        price_id: { type: string }
+        amount: { type: number }
+        currency: { type: string }
+        type: { type: string, enum: [purchase, refunded, cancelled] }
+        status: { type: string }
+        coupon_id: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    UserMembership:
+      type: object
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        membership_id: { type: string }
+        status: { type: string }
+        starts_at: { type: string }
+        expires_at: { type: string }
+        trial_ends_at: { type: string }
+        trial_used: { type: boolean }
+    MembershipAccess:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        slug: { type: string }
+        description: { type: string }
+        purchased_at: { type: string }
+        expires_at: { type: string }
+        status: { type: string }
+        trial_ends_at: { type: string }
+        is_in_trial: { type: boolean }
+        products:
+          type: array
+          items: { type: object, additionalProperties: true }
+        user_membership: { $ref: '#/components/schemas/UserMembership' }
+        days_remaining: { type: integer, nullable: true }
+        expiring_soon: { type: boolean }
+    AccessGrant:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        expires_at: { type: string, nullable: true }
+    AccessCheck:
+      type: object
+      properties:
+        has_access: { type: boolean }
+        content_id: { type: string }
+        content_title: { type: string }
+        granting_products:
+          type: array
+          items: { $ref: '#/components/schemas/AccessGrant' }
+        granting_memberships:
+          type: array
+          items: { $ref: '#/components/schemas/AccessGrant' }
+    ProgressItem:
+      type: object
+      additionalProperties: true
+      properties:
+        content_id: { type: string }
+        type: { type: string }
+        title: { type: string }
+        progress_percent: { type: number }
+        completed: { type: boolean }
+        last_position: { type: string }
+        updated_at: { type: string }
+    CheckoutSession:
+      type: object
+      properties:
+        checkout_url: { type: string }
+        session_id: { type: string }
+        stripe_mode: { type: string }
+        fee_percent: { type: number }
+    Upload:
+      type: object
+      additionalProperties: true
+      properties:
+        id: { type: string }
+        application_id: { type: string }
+        user_id: { type: string }
+        bucket: { type: string }
+        key: { type: string }
+        status: { type: string }
+        upload_id: { type: string }
+        part_size: { type: integer }
+        parts: { type: array, items: { type: object, additionalProperties: true } }
+        created_at: { type: string, format: date-time }
+        completed_at: { type: string, format: date-time, nullable: true }
+    Application:
+      type: object
+      additionalProperties: true
+      properties:
+        id: { type: string }
+        name: { type: string }
+        slug: { type: string }
+        status: { type: string }
+        contributors: { type: object, additionalProperties: true }
+    Product:
+      type: object
+      additionalProperties: true
+      properties:
+        id: { type: string }
+        application_id: { type: string }
+        name: { type: string }
+        slug: { type: string }
+        description: { type: string }
+        status: { type: string }
+        prices: { type: array, items: { type: object, additionalProperties: true } }
+        contents: { type: array, items: { type: object, additionalProperties: true } }
+    Course:
+      type: object
+      additionalProperties: true
+      properties:
+        id: { type: string }
+        application_id: { type: string }
+        name: { type: string }
+        slug: { type: string }
+        description: { type: string }
+        status: { type: string }
+        curriculum: { type: array, items: { type: object, additionalProperties: true } }
+    Content:
+      type: object
+      additionalProperties: true
+      properties:
+        id: { type: string }
+        application_id: { type: string }
+        title: { type: string }
+        type: { type: string }
+        status: { type: string }
+        product_ids: { type: array, items: { type: string } }
+    Membership:
+      type: object
+      additionalProperties: true
+      properties:
+        id: { type: string }
+        application_id: { type: string }
+        name: { type: string }
+        slug: { type: string }
+        description: { type: string }
+        status: { type: string }
+        prices: { type: array, items: { type: object, additionalProperties: true } }
+        products: { type: array, items: { type: object, additionalProperties: true } }
+    Coupon:
+      type: object
+      additionalProperties: true
+      properties:
+        id: { type: string }
+        application_id: { type: string }
+        code: { type: string }
+        discount_type: { type: string }
+        discount_value: { type: number }
+        status: { type: string }
+        valid_from: { type: string, format: date-time, nullable: true }
+        valid_until: { type: string, format: date-time, nullable: true }
+        max_uses: { type: integer, nullable: true }
+        current_uses: { type: integer, nullable: true }
+    CurriculumItem:
+      type: object
+      properties:
+        id: { type: string }
+        order_index: { type: integer }
+        title: { type: string }
+        description: { type: string }
+        files:
+          type: array
+          items: { $ref: '#/components/schemas/CurriculumFile' }
+        metadata: { type: object, additionalProperties: true }
+        type: { type: string }
+        content_id: { type: string }
+        thumbnail_url: { type: string }
+        is_preview: { type: boolean }
+        section: { type: string }
+    CurriculumFile:
+      type: object
+      properties:
+        url: { type: string }
+        type: { type: string }
+        name: { type: string }
+        duration: { type: number, description: "Duration in seconds (for video/audio files)" }
+        size: { type: integer, description: "File size in bytes" }
+    CourseCreate:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        thumbnail_url: { type: string }
+        metadata: { type: object, additionalProperties: true }
+        status: { type: string }
+        duration_minutes: { type: integer }
+        difficulty: { type: string }
+        curriculum:
+          type: array
+          items: { $ref: '#/components/schemas/CurriculumItem' }
+    CourseUpdate:
+      type: object
+      properties:
+        title: { type: string }
+        description: { type: string }
+        thumbnail_url: { type: string }
+        metadata: { type: object, additionalProperties: true }
+        status: { type: string }
+        duration_minutes: { type: integer }
+        difficulty: { type: string }
+        curriculum:
+          type: array
+          items: { $ref: '#/components/schemas/CurriculumItem' }
+    CurriculumItemUpdate:
+      type: object
+      properties:
+        title: { type: string }
+        description: { type: string }
+        files:
+          type: array
+          items: { $ref: '#/components/schemas/CurriculumFile' }
+        metadata: { type: object, additionalProperties: true }
+    CurriculumReorder:
+      type: object
+      required: [item_ids]
+      properties:
+        item_ids:
+          type: array
+          items: { type: string }
+    CurriculumReplace:
+      type: object
+      required: [curriculum]
+      properties:
+        curriculum:
+          type: array
+          items:
+            type: object
+            properties:
+              section: { type: string }
+              items:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: string }
+                    title: { type: string }
+                    description: { type: string }
+                    type: { type: string }
+                    is_preview: { type: boolean }
+                    order_index: { type: integer }
+                    content_id: { type: string }
+                    thumbnail_url: { type: string }
+                    files:
+                      type: array
+                      items: { $ref: '#/components/schemas/CurriculumFile' }
+                    metadata: { type: object, additionalProperties: true }
+    PurchaseCreate:
+      type: object
+      required: [price_id]
+      properties:
+        product_id: { type: string }
+        membership_id: { type: string }
+        price_id: { type: string }
+        coupon_code: { type: string }
+        currency: { type: string, default: USD }
+    PurchaseRefund:
+      type: object
+      properties:
+        amount: { type: number, nullable: true }
+        reason: { type: string, default: requested_by_customer }
+    PurchaseCancel:
+      type: object
+      properties:
+        cancel_at_period_end: { type: boolean, default: true }
+    CheckoutCreate:
+      type: object
+      required: [price_id, membership_id, success_url, cancel_url]
+      properties:
+        price_id: { type: string }
+        membership_id: { type: string }
+        success_url: { type: string }
+        cancel_url: { type: string }
+        coupon_code: { type: string }
+    UploadInitiate:
+      type: object
+      required: [bucket, filename, content_type, file_size]
+      properties:
+        bucket: { type: string, enum: [public, private] }
+        filename: { type: string }
+        content_type: { type: string }
+        file_size: { type: integer }
+        folder: { type: string }
+        entity_type: { type: string }
+        entity_id: { type: string }
+    UploadComplete:
+      type: object
+      required: [parts]
+      properties:
+        parts:
+          type: array
+          items:
+            type: object
+            required: [part_number, etag]
+            properties:
+              part_number: { type: integer }
+              etag: { type: string }
+    ProgressUpdate:
+      type: object
+      properties:
+        progress_percent: { type: number }
+        completed: { type: boolean }
+        last_position: { type: string }
+  responses:
+    SuccessResponse:
+      description: Successful response
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/StandardResponse'
+    ListSuccessResponse:
+      description: Successful list response
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ListResponse'
+    ErrorResponse:
+      description: Error response
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    TransactionResponse:
+      description: Transaction response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Transaction' }
+    PaginatedTransactionsResponse:
+      description: Paginated transactions response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Transaction' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+    MembershipsResponse:
+      description: User memberships response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      memberships:
+                        type: array
+                        items: { $ref: '#/components/schemas/MembershipAccess' }
+                      total: { type: integer }
+    AccessCheckResponse:
+      description: Access check response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/AccessCheck' }
+    ProgressResponse:
+      description: Progress item response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/ProgressItem' }
+    PaginatedProgressResponse:
+      description: Paginated progress response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/ProgressItem' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+    CheckoutResponse:
+      description: Checkout session response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/CheckoutSession' }
+    UploadResponse:
+      description: Upload response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Upload' }
+    UploadListResponse:
+      description: Upload list response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Upload' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+    ProductResponse:
+      description: Product response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Product' }
+    ProductListResponse:
+      description: Product list response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Product' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+    CourseResponse:
+      description: Course response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Course' }
+    CourseListResponse:
+      description: Course list response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Course' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+    ContentResponse:
+      description: Content response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Content' }
+    ContentListResponse:
+      description: Content list response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Content' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+    MembershipResponse:
+      description: Membership response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Membership' }
+    MembershipListResponse:
+      description: Membership list response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Membership' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+    CouponResponse:
+      description: Coupon response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Coupon' }
+    CouponListResponse:
+      description: Coupon list response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Coupon' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }
+    ApplicationResponse:
+      description: Application response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data: { $ref: '#/components/schemas/Application' }
+    ApplicationListResponse:
+      description: Application list response
+      content:
+        application/json:
+          schema:
+            allOf:
+              - $ref: '#/components/schemas/StandardResponse'
+              - type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      items:
+                        type: array
+                        items: { $ref: '#/components/schemas/Application' }
+                      pagination: { $ref: '#/components/schemas/Pagination' }

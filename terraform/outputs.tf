@@ -46,17 +46,6 @@ output "cognito_user_pool_endpoint" {
   value       = module.cognito.user_pool_endpoint
 }
 
-# API Gateway REST Outputs
-output "rest_api_endpoint" {
-  description = "REST API Gateway endpoint URL"
-  value       = module.api_gateway_rest.api_endpoint
-}
-
-output "rest_api_id" {
-  description = "REST API Gateway ID"
-  value       = module.api_gateway_rest.api_id
-}
-
 # API Gateway HTTP Outputs
 output "http_api_endpoint" {
   description = "HTTP API Gateway endpoint URL"
@@ -139,32 +128,6 @@ output "private_subnet_ids" {
 output "public_subnet_ids" {
   description = "IDs of public subnets"
   value       = module.vpc.public_subnet_ids
-}
-
-# Aurora Database Outputs
-output "aurora_cluster_endpoint" {
-  description = "Writer endpoint for Aurora cluster"
-  value       = module.aurora.cluster_endpoint
-}
-
-output "aurora_cluster_reader_endpoint" {
-  description = "Reader endpoint for Aurora cluster"
-  value       = module.aurora.cluster_reader_endpoint
-}
-
-output "aurora_database_name" {
-  description = "Name of the database"
-  value       = module.aurora.database_name
-}
-
-output "aurora_credentials_secret_arn" {
-  description = "ARN of Secrets Manager secret containing database credentials"
-  value       = module.aurora.credentials_secret_arn
-}
-
-output "aurora_proxy_endpoint" {
-  description = "RDS Proxy endpoint (use this for Lambda connections)"
-  value       = module.aurora.proxy_endpoint
 }
 
 output "lambda_db_security_group_id" {

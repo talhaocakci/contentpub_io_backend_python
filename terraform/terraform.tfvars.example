@@ -1,44 +1,24 @@
-# AWS Configuration
-aws_region = "us-east-1"
+# Non-sensitive Terraform Variables Example
+# 
+# Copy this file to terraform.tfvars and update with your values:
+# cp terraform.tfvars.example terraform.tfvars
 
 # Project Configuration
 project_name = "contentpub"
 environment  = "dev"
+aws_region   = "us-east-1"
 
 # S3 Configuration
-# Base name for buckets - will create {name}-public and {name}-private buckets
-s3_bucket_name            = "contentpub-storage-dev-unique-id"
-enable_s3_versioning      = true
-signed_url_expiry_seconds = 3600  # 1 hour default
+s3_bucket_name = "contentpub-storage"
 
-# Cognito Configuration
-cognito_user_pool_name          = "contentpub-users"
-cognito_password_minimum_length = 8
+# Frontend Configuration
+# Custom domain for your Expo web app (e.g., app.yourdomain.com)
+expo_web_domain = "app.yourdomain.com"
 
-# API Gateway Configuration
-api_name       = "contentpub-api"
-api_stage_name = "v1"
+# S3 bucket name for Expo web app hosting
+# Must be globally unique across all AWS accounts
+expo_web_bucket_name = "contentpub-expo-web"
 
-# Lambda Configuration
-lambda_runtime     = "python3.11"
-lambda_memory_size = 256
-lambda_timeout     = 30
-
-# VPC Configuration
-vpc_cidr           = "10.0.0.0/16"
-enable_nat_gateway = true  # Required for Lambda to access internet from private subnets
-
-# Aurora Database Configuration
-database_name                = "contentpub"
-database_master_username     = "postgres"
-aurora_min_capacity          = 0.5   # Minimum ACU (cost-effective)
-aurora_max_capacity          = 4     # Scale up to 4 ACUs under load
-aurora_backup_retention_days = 7
-aurora_deletion_protection   = false # Set to true for production
-create_rds_proxy             = true  # Recommended for Lambda
-
-# Stripe Configuration
-# NOTE: Stripe secrets should be in secrets.tfvars (not committed to git)
-# Copy secrets.tfvars.example to secrets.tfvars and fill in your values
-# Then run: terraform apply -var-file="secrets.tfvars"
-stripe_platform_fee_percent = "10"  # Platform fee percentage (not sensitive)
+# GitHub repository for OIDC authentication (format: OWNER/REPO)
+# Example: "mycompany/expo-mobile-app" or "username/my-expo-app"
+github_repo = "yourorg/expo-app"

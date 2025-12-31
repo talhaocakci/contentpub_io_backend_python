@@ -57,6 +57,19 @@ pip3 install \
     --upgrade \
     --quiet
 
+# Add shared Python code to the layer
+echo -e "${YELLOW}Adding shared Python code...${NC}"
+SHARED_CODE_DIR="$PROJECT_ROOT/lambdas/shared_code/contentpub_shared"
+if [ -d "$SHARED_CODE_DIR" ]; then
+    mkdir -p "$PYTHON_DIR/contentpub_shared"
+    cp -r "$SHARED_CODE_DIR"/* "$PYTHON_DIR/contentpub_shared/"
+    # Ensure __init__.py exists
+    touch "$PYTHON_DIR/contentpub_shared/__init__.py"
+    echo "  ✓ Added contentpub_shared package to layer"
+else
+    echo -e "${RED}Warning: Shared code directory not found at $SHARED_CODE_DIR${NC}"
+fi
+
 # Remove unnecessary files to reduce layer size
 echo -e "${YELLOW}Optimizing layer size...${NC}"
 find "$PYTHON_DIR" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true

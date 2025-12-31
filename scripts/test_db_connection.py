@@ -12,7 +12,7 @@ import json
 # Add Lambda handlers path
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '../lambdas/handlers'))
 
-from shared.db import get_db_connection, execute_query
+from contentpub_shared.db import get_db_connection, execute_query
 
 def test_connection():
     """Test basic database connection."""

@@ -215,12 +215,9 @@ from urllib.parse import unquote
 import boto3
 from botocore.exceptions import ClientError
 
-# Add shared module to path
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from shared.application import get_application_id, get_user_application_role
-from shared.auth import get_user_from_event
-from shared.db import execute_query
+from contentpub_shared.application import get_application_id, get_user_application_role
+from contentpub_shared.auth import get_user_from_event
+from contentpub_shared.datastore import get_datastore
 
 # Configure logging
 logger = logging.getLogger()
@@ -433,14 +430,28 @@ def handle_access_by_key(event: dict) -> dict:
         if not has_access and content_id:
             logger.info(f"Checking purchase access for content {content_id}")
             
-            # Check DynamoDB for content access
-            from shared.content_access import check_content_access
+            # Check user's memberships for content access
+            from contentpub_shared.datastore import get_datastore
+            from datetime import datetime
             
-            if check_content_access(user_id, content_id):
-                has_access = True
-                access_type = "purchase"
-                logger.info(f"Access granted via purchase for content {content_id}")
-            else:
+            ds = get_datastore()
+            user = ds.get_user(user_id)
+            
+            if user:
+                memberships = user.get('memberships', [])
+                for membership in memberships:
+                    if membership.get('status') == 'active':
+                        content_access = membership.get('content_access', {})
+                        if content_id in content_access:
+                            # Check if not expired
+                            expiry = content_access[content_id]
+                            if expiry == 'lifetime' or datetime.fromisoformat(expiry.replace('Z', '+00:00')) > datetime.now(datetime.timezone.utc):
+                                has_access = True
+                                access_type = "purchase"
+                                logger.info(f"Access granted via active membership for content {content_id}")
+                                break
+            
+            if not has_access:
                 logger.info(f"No purchase access for content {content_id}")
         
         # Deny access if not authorized

@@ -92,49 +92,6 @@ variable "enable_nat_gateway" {
   default     = true
 }
 
-# Aurora Database Configuration
-variable "database_name" {
-  description = "Name of the default database"
-  type        = string
-  default     = "contentpub"
-}
-
-variable "database_master_username" {
-  description = "Master username for the database"
-  type        = string
-  default     = "postgres"
-}
-
-variable "aurora_min_capacity" {
-  description = "Minimum ACU capacity for Aurora Serverless v2 (0.5 = minimum)"
-  type        = number
-  default     = 0.5
-}
-
-variable "aurora_max_capacity" {
-  description = "Maximum ACU capacity for Aurora Serverless v2"
-  type        = number
-  default     = 4
-}
-
-variable "aurora_backup_retention_days" {
-  description = "Number of days to retain Aurora backups"
-  type        = number
-  default     = 7
-}
-
-variable "aurora_deletion_protection" {
-  description = "Enable deletion protection for Aurora cluster"
-  type        = bool
-  default     = true
-}
-
-variable "create_rds_proxy" {
-  description = "Create RDS Proxy for Lambda connection pooling"
-  type        = bool
-  default     = true
-}
-
 # Stripe Configuration
 variable "stripe_secret_key" {
   description = "Stripe secret API key (sk_live_xxx or sk_test_xxx)"
@@ -154,4 +111,20 @@ variable "stripe_platform_fee_percent" {
   description = "Platform fee percentage to charge on each transaction"
   type        = string
   default     = "10"
+}
+
+# Frontend Configuration
+variable "expo_web_domain" {
+  description = "Custom domain for Expo web app (e.g., app.yourdomain.com)"
+  type        = string
+}
+
+variable "expo_web_bucket_name" {
+  description = "S3 bucket name for Expo web app hosting"
+  type        = string
+}
+
+variable "github_repo" {
+  description = "GitHub repository for OIDC authentication (format: OWNER/REPO, e.g., yourorg/expo-app)"
+  type        = string
 }

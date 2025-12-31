@@ -12,15 +12,14 @@ Endpoints:
 
 import json
 import logging
-from typing import Any, Dict
+import uuid
+from typing import Any, Dict, Optional
 import sys
 import os
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from shared.db import execute_query, execute_insert, execute_update, execute_delete
-from shared.auth import get_user_from_event, get_user_id, get_user_email
-from shared.response import (
+from contentpub_shared.datastore import get_datastore
+from contentpub_shared.auth import get_user_from_event, get_user_id, get_user_email
+from contentpub_shared.response import (
     success_response, created_response, error_response,
     not_found_response, unauthorized_response, forbidden_response,
     validation_error_response, server_error_response
@@ -28,6 +27,9 @@ from shared.response import (
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+# Initialize datastore
+ds = get_datastore()
 
 
 def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
@@ -97,72 +99,70 @@ def get_application_by_slug(slug: str) -> Dict[str, Any]:
     This is useful for frontend apps to resolve a slug to an application ID
     which can then be used in the x-application-id header for subsequent requests.
     """
-    application = execute_query(
-        """
-        SELECT 
-            id,
-            name,
-            slug,
-            description,
-            logo_url,
-            status
-        FROM applications
-        WHERE slug = %s AND status = 'active'
-        """,
-        (slug,),
-        fetch_one=True
-    )
+    application = ds.get_application_by_slug(slug)
     
-    if not application:
+    if not application or application.get('status') != 'active':
         return not_found_response("Application")
     
-    return success_response(application)
+    # Return only public fields
+    public_app = {
+        'id': application['id'],
+        'name': application['name'],
+        'slug': application['slug'],
+        'description': application.get('description'),
+        'logo_url': application.get('logo_url'),
+        'status': application['status']
+    }
+    
+    return success_response(public_app)
 
 
-def get_user_application_role(user_id: str, application_id: str) -> str:
-    """Get user's role for an application."""
-    result = execute_query(
-        """
-        SELECT role FROM user_applications 
-        WHERE user_id = %s::uuid AND application_id = %s::uuid
-        """,
-        (user_id, application_id),
-        fetch_one=True
-    )
-    return result["role"] if result else None
+def get_user_application_role(user_id: str, application_id: str) -> Optional[str]:
+    """Get user's role for an application from embedded user.applications."""
+    user = ds.get_user(user_id)
+    if not user:
+        return None
+    
+    applications = user.get('applications', {})
+    app_info = applications.get(application_id)
+    
+    return app_info.get('role') if app_info else None
 
 
 def list_user_applications(event: Dict[str, Any]) -> Dict[str, Any]:
-    """List all applications the user has access to."""
-    
-    logger.info(f"gonna start get_user_id")
+    """List all applications the user has access to from embedded user.applications."""
+    logger.info("Listing user applications")
     
     user_id = get_user_id(event)
 
-    logger.info(f"gonna start get_user_application_list" )
-
+    # Get user with embedded applications
+    user = ds.get_user(user_id)
+    if not user:
+        return success_response({"items": [], "count": 0})
     
-    query = """
-        SELECT 
-            a.id,
-            a.name,
-            a.slug,
-            a.description,
-            a.logo_url,
-            a.domain,
-            a.status,
-            ua.role,
-            ua.created_at as joined_at
-        FROM user_applications ua
-        JOIN applications a ON a.id = ua.application_id
-        WHERE ua.user_id = %s::uuid
-          AND a.status != 'suspended'
-        ORDER BY ua.created_at DESC
-    """
+    applications_map = user.get('applications', {})
     
-    applications = execute_query(query, (user_id,))
+    # Fetch full application details for each application the user has access to
+    applications = []
+    for app_id, app_role_info in applications_map.items():
+        app = ds.get_application(app_id)
+        if app and app.get('status') != 'suspended':
+            applications.append({
+                'id': app['id'],
+                'name': app['name'],
+                'slug': app['slug'],
+                'description': app.get('description'),
+                'logo_url': app.get('logo_url'),
+                'domain': app.get('domain'),
+                'status': app['status'],
+                'role': app_role_info.get('role'),
+                'joined_at': app_role_info.get('joined_at')
+            })
+    
+    # Sort by joined_at desc
+    applications.sort(key=lambda x: x.get('joined_at', ''), reverse=True)
 
-    logger.info(f"completed get_user_application_list" )
+    logger.info(f"Found {len(applications)} applications for user")
     
     return success_response({
         "items": applications,
@@ -179,39 +179,22 @@ def get_application(event: Dict[str, Any], application_id: str) -> Dict[str, Any
     if not role:
         return forbidden_response("You do not have access to this application")
     
-    query = """
-        SELECT 
-            a.id,
-            a.name,
-            a.slug,
-            a.description,
-            a.logo_url,
-            a.domain,
-            a.settings,
-            a.status,
-            a.created_at,
-            a.updated_at,
-            (
-                SELECT COUNT(*)::int FROM user_applications ua 
-                WHERE ua.application_id = a.id
-            ) as member_count,
-            (
-                SELECT COUNT(*)::int FROM products p 
-                WHERE p.application_id = a.id
-            ) as product_count,
-            (
-                SELECT COUNT(*)::int FROM memberships m 
-                WHERE m.application_id = a.id
-            ) as membership_count
-        FROM applications a
-        WHERE a.id = %s
-    """
-    
-    application = execute_query(query, (application_id,), fetch_one=True)
+    application = ds.get_application(application_id)
     
     if not application:
         return not_found_response("Application")
     
+    # Count members, products, memberships from embedded contributors
+    member_count = len(application.get('contributors', {}))
+    
+    # For products and memberships, we need to query (or could cache these counts)
+    # For now, let's do a simple list to get counts
+    products, product_count = ds.list_products(application_id, limit=1, offset=0)
+    memberships, membership_count = ds.list_memberships(application_id, limit=1, offset=0)
+    
+    application["member_count"] = member_count
+    application["product_count"] = product_count
+    application["membership_count"] = membership_count
     application["your_role"] = role
     
     return success_response(application)
@@ -243,60 +226,45 @@ def create_application(event: Dict[str, Any]) -> Dict[str, Any]:
         return error_response("slug must contain only letters, numbers, and hyphens", 400)
     
     # Check slug uniqueness
-    existing = execute_query(
-        "SELECT id FROM applications WHERE slug = %s",
-        (slug,),
-        fetch_one=True
-    )
+    existing = ds.get_application_by_slug(slug)
     if existing:
         return error_response("Application with this slug already exists", 409)
     
-    # Ensure user exists in users table (use Cognito sub as user id)
-    user_check = execute_query(
-        "SELECT id FROM users WHERE id = %s::uuid",
-        (user_id,),
-        fetch_one=True
-    )
-    if not user_check:
-        # Create user record with Cognito sub as id
-        execute_insert(
-            """
-            INSERT INTO users (id, email, name)
-            VALUES (%s::uuid, %s, %s)
-            ON CONFLICT (id) DO NOTHING
-            """,
-            (user_id, user_email, body.get("owner_name", "App Owner")),
-            returning=False
-        )
+    # Ensure user exists
+    user = ds.get_user(user_id)
+    if not user:
+        # Create user record
+        user = ds.create_user({
+            'id': user_id,
+            'email': user_email,
+            'name': body.get("owner_name", "App Owner")
+        })
     
-    # Create application
-    app_query = """
-        INSERT INTO applications (name, slug, description, logo_url, domain, settings, status)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
-        RETURNING id, name, slug, description, logo_url, domain, status, created_at
-    """
+    # Create application with user as first contributor
+    app_id = str(uuid.uuid4())
+    joined_at = ds.dynamodb._get_timestamp() if hasattr(ds, 'dynamodb') else None
     
-    application = execute_insert(app_query, (
-        body["name"],
-        slug,
-        body.get("description"),
-        body.get("logo_url"),
-        body.get("domain"),
-        json.dumps(body.get("settings", {})),
-        body.get("status", "active")
-    ))
+    application = ds.create_application({
+        'id': app_id,
+        'name': body["name"],
+        'slug': slug,
+        'description': body.get("description"),
+        'logo_url': body.get("logo_url"),
+        'domain': body.get("domain"),
+        'settings': body.get("settings", {}),
+        'status': body.get("status", "active"),
+        'contributors': {
+            user_id: {
+                'role': 'owner',
+                'joined_at': joined_at
+            }
+        }
+    })
     
-    # Add user as owner of the new application
-    execute_insert(
-        """
-        INSERT INTO user_applications (user_id, application_id, role)
-        VALUES (%s::uuid, %s, 'owner')
-        """,
-        (user_id, application["id"]),
-        returning=False
-    )
+    # Add application to user's applications
+    ds.add_user_application(user_id, app_id, 'owner')
     
-    logger.info(f"Created application {application['id']} with user {user_id} as owner")
+    logger.info(f"Created application {app_id} with user {user_id} as owner")
     
     application["your_role"] = "owner"
     
@@ -313,11 +281,7 @@ def update_application(event: Dict[str, Any], application_id: str) -> Dict[str, 
         return forbidden_response("Only the owner can update the application")
     
     # Check application exists
-    existing = execute_query(
-        "SELECT id, slug FROM applications WHERE id = %s",
-        (application_id,),
-        fetch_one=True
-    )
+    existing = ds.get_application(application_id)
     if not existing:
         return not_found_response("Application")
     
@@ -326,13 +290,11 @@ def update_application(event: Dict[str, Any], application_id: str) -> Dict[str, 
     except json.JSONDecodeError:
         return error_response("Invalid JSON body")
     
-    # Build update query
-    updates = []
-    params = []
+    # Build updates
+    updates = {}
     
     if "name" in body:
-        updates.append("name = %s")
-        params.append(body["name"])
+        updates["name"] = body["name"]
     
     if "slug" in body:
         slug = body["slug"].lower()
@@ -340,52 +302,33 @@ def update_application(event: Dict[str, Any], application_id: str) -> Dict[str, 
             return error_response("slug must contain only letters, numbers, and hyphens", 400)
         
         # Check slug uniqueness
-        slug_check = execute_query(
-            "SELECT id FROM applications WHERE slug = %s AND id != %s",
-            (slug, application_id),
-            fetch_one=True
-        )
-        if slug_check:
+        slug_check = ds.get_application_by_slug(slug)
+        if slug_check and slug_check['id'] != application_id:
             return error_response("Application with this slug already exists", 409)
         
-        updates.append("slug = %s")
-        params.append(slug)
+        updates["slug"] = slug
     
     if "description" in body:
-        updates.append("description = %s")
-        params.append(body["description"])
+        updates["description"] = body["description"]
     
     if "logo_url" in body:
-        updates.append("logo_url = %s")
-        params.append(body["logo_url"])
+        updates["logo_url"] = body["logo_url"]
     
     if "domain" in body:
-        updates.append("domain = %s")
-        params.append(body["domain"])
+        updates["domain"] = body["domain"]
     
     if "settings" in body:
-        updates.append("settings = %s")
-        params.append(json.dumps(body["settings"]))
+        updates["settings"] = body["settings"]
     
     if "status" in body:
         if body["status"] not in ["active", "inactive"]:
             return error_response("status must be 'active' or 'inactive'", 400)
-        updates.append("status = %s")
-        params.append(body["status"])
+        updates["status"] = body["status"]
     
     if not updates:
         return error_response("No fields to update")
     
-    params.append(application_id)
-    
-    query = f"""
-        UPDATE applications
-        SET {", ".join(updates)}, updated_at = NOW()
-        WHERE id = %s
-        RETURNING id, name, slug, description, logo_url, domain, settings, status, created_at, updated_at
-    """
-    
-    application = execute_update(query, tuple(params))
+    application = ds.update_application(application_id, updates)
     application["your_role"] = "owner"
     
     return success_response(application)
@@ -401,16 +344,17 @@ def delete_application(event: Dict[str, Any], application_id: str) -> Dict[str, 
         return forbidden_response("Only the owner can delete the application")
     
     # Check application exists
-    existing = execute_query(
-        "SELECT id, name FROM applications WHERE id = %s",
-        (application_id,),
-        fetch_one=True
-    )
+    existing = ds.get_application(application_id)
     if not existing:
         return not_found_response("Application")
     
-    # Delete application (cascades to user_applications and all entities)
-    execute_delete("DELETE FROM applications WHERE id = %s", (application_id,))
+    # Delete application
+    ds.delete_application(application_id)
+    
+    # Also remove from all users' applications
+    contributors = existing.get('contributors', {})
+    for contributor_id in contributors.keys():
+        ds.remove_user_application(contributor_id, application_id)
     
     return success_response(message=f"Application '{existing['name']}' deleted successfully")
 
@@ -424,7 +368,7 @@ def is_platform_admin(event: Dict[str, Any]) -> bool:
     Check if the current user is a platform admin.
     Platform admins can approve/reject applications and set tiers.
     """
-    from shared.auth import is_admin
+    from contentpub_shared.auth import is_admin
     return is_admin(event)
 
 
@@ -442,28 +386,18 @@ def approve_application(event: Dict[str, Any], application_id: str) -> Dict[str,
     user_id = get_user_id(event)
     
     # Check application exists
-    application = execute_query(
-        "SELECT id, name, approval_status FROM applications WHERE id = %s",
-        (application_id,),
-        fetch_one=True
-    )
+    application = ds.get_application(application_id)
     if not application:
         return not_found_response("Application")
     
     # Update approval status
-    result = execute_update(
-        """
-        UPDATE applications
-        SET approval_status = 'approved',
-            approved_at = NOW(),
-            approved_by = %s::uuid,
-            rejection_reason = NULL,
-            updated_at = NOW()
-        WHERE id = %s
-        RETURNING id, name, approval_status, approved_at
-        """,
-        (user_id, application_id)
-    )
+    from datetime import datetime
+    result = ds.update_application(application_id, {
+        'approval_status': 'approved',
+        'approved_at': datetime.utcnow().isoformat(),
+        'approved_by': user_id,
+        'rejection_reason': None
+    })
     
     logger.info(f"Application {application_id} approved by {user_id}")
     
@@ -492,27 +426,16 @@ def reject_application(event: Dict[str, Any], application_id: str) -> Dict[str, 
     reason = body.get("reason", "")
     
     # Check application exists
-    application = execute_query(
-        "SELECT id, name FROM applications WHERE id = %s",
-        (application_id,),
-        fetch_one=True
-    )
+    application = ds.get_application(application_id)
     if not application:
         return not_found_response("Application")
     
     # Update approval status
-    result = execute_update(
-        """
-        UPDATE applications
-        SET approval_status = 'rejected',
-            rejection_reason = %s,
-            stripe_mode = 'none',
-            updated_at = NOW()
-        WHERE id = %s
-        RETURNING id, name, approval_status, rejection_reason
-        """,
-        (reason, application_id)
-    )
+    result = ds.update_application(application_id, {
+        'approval_status': 'rejected',
+        'rejection_reason': reason,
+        'stripe_mode': 'none'
+    })
     
     logger.info(f"Application {application_id} rejected: {reason}")
     
@@ -545,17 +468,12 @@ def set_application_tier(event: Dict[str, Any], application_id: str) -> Dict[str
         return error_response(f"fee_tier must be one of: {', '.join(valid_tiers)}", 400)
     
     # Check application exists
-    application = execute_query(
-        "SELECT id, name FROM applications WHERE id = %s",
-        (application_id,),
-        fetch_one=True
-    )
+    application = ds.get_application(application_id)
     if not application:
         return not_found_response("Application")
     
-    # Build update
-    updates = ["fee_tier = %s"]
-    params = [fee_tier]
+    # Build updates
+    updates = {"fee_tier": fee_tier}
     
     # Handle custom tier fees
     if fee_tier == "custom":
@@ -563,23 +481,11 @@ def set_application_tier(event: Dict[str, Any], application_id: str) -> Dict[str
         custom_connect = body.get("custom_connect_fee_percent")
         
         if custom_platform is not None:
-            updates.append("custom_platform_fee_percent = %s")
-            params.append(custom_platform)
+            updates["custom_platform_fee_percent"] = custom_platform
         if custom_connect is not None:
-            updates.append("custom_connect_fee_percent = %s")
-            params.append(custom_connect)
+            updates["custom_connect_fee_percent"] = custom_connect
     
-    params.append(application_id)
-    
-    result = execute_update(
-        f"""
-        UPDATE applications
-        SET {", ".join(updates)}, updated_at = NOW()
-        WHERE id = %s
-        RETURNING id, name, fee_tier, custom_platform_fee_percent, custom_connect_fee_percent
-        """,
-        tuple(params)
-    )
+    result = ds.update_application(application_id, updates)
     
     logger.info(f"Application {application_id} tier set to {fee_tier}")
     
@@ -624,19 +530,12 @@ def set_stripe_mode(event: Dict[str, Any], application_id: str) -> Dict[str, Any
         return error_response(f"stripe_mode must be one of: {', '.join(valid_modes)}", 400)
     
     # Get application with approval status
-    application = execute_query(
-        """
-        SELECT id, name, approval_status, stripe_account_id, stripe_onboarding_complete
-        FROM applications WHERE id = %s
-        """,
-        (application_id,),
-        fetch_one=True
-    )
+    application = ds.get_application(application_id)
     if not application:
         return not_found_response("Application")
     
     # Check if approved
-    if application["approval_status"] not in ("auto_approved", "approved"):
+    if application.get("approval_status") not in ("auto_approved", "approved"):
         return error_response(
             "Cannot change Stripe mode until application is approved for payments", 
             400
@@ -652,20 +551,12 @@ def set_stripe_mode(event: Dict[str, Any], application_id: str) -> Dict[str, Any
             )
     
     # Update mode
-    result = execute_update(
-        """
-        UPDATE applications
-        SET stripe_mode = %s, updated_at = NOW()
-        WHERE id = %s
-        RETURNING id, name, stripe_mode, fee_tier, approval_status
-        """,
-        (stripe_mode, application_id)
-    )
+    result = ds.update_application(application_id, {"stripe_mode": stripe_mode})
     
     logger.info(f"Application {application_id} stripe_mode set to {stripe_mode}")
     
     # Get fee info
-    from shared.fee_config import get_tier_info
+    from contentpub_shared.fee_config import get_tier_info
     tier_info = get_tier_info(result.get("fee_tier", "bronze"))
     
     return success_response({
@@ -673,4 +564,3 @@ def set_stripe_mode(event: Dict[str, Any], application_id: str) -> Dict[str, Any
         "application": result,
         "fee_info": tier_info,
     })
-

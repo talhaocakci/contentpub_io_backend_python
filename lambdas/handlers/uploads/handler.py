@@ -69,17 +69,16 @@ import math
 from typing import Any, Dict, List, Optional
 from datetime import datetime
 import sys
-
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from uuid import uuid4
 
 import boto3
 from botocore.exceptions import ClientError
 from botocore.config import Config
 
-from shared.db import execute_query, execute_insert, execute_update
-from shared.auth import get_user_from_event, is_admin
-from shared.application import get_application_id, is_application_admin, get_user_application_role
-from shared.response import (
+from contentpub_shared.datastore import get_datastore
+from contentpub_shared.auth import get_user_from_event, is_admin
+from contentpub_shared.application import get_application_id, is_application_admin, get_user_application_role
+from contentpub_shared.response import (
     success_response, created_response, error_response,
     not_found_response, unauthorized_response, forbidden_response,
     paginated_response, validation_error_response, server_error_response
@@ -87,6 +86,9 @@ from shared.response import (
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+# Initialize datastore
+ds = get_datastore()
 
 # Initialize S3 client with Signature Version 4
 # This ensures proper pre-signed URL generation for multipart uploads
@@ -377,28 +379,28 @@ def initiate_upload(event: Dict[str, Any]) -> Dict[str, Any]:
             )
             part["presigned_url"] = presigned_url
         
-        # Record in database
-        db_record = execute_insert(
-            """
-            INSERT INTO uploads (
-                application_id, user_id, bucket, s3_key, filename,
-                content_type, file_size, upload_id, status,
-                entity_type, entity_id, metadata
-            )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            RETURNING id, application_id, user_id, bucket, s3_key, filename,
-                      content_type, file_size, upload_id, status,
-                      entity_type, entity_id, metadata, created_at
-            """,
-            (
-                application_id, user_id, bucket_type, s3_key, filename,
-                content_type, file_size, s3_upload_id, "uploading",
-                entity_type, entity_id, json.dumps(metadata)
-            )
-        )
+        # Record in datastore
+        upload_record = {
+            "id": str(uuid4()),
+            "application_id": application_id,
+            "user_id": user_id,
+            "bucket": bucket_type,
+            "s3_key": s3_key,
+            "filename": filename,
+            "content_type": content_type,
+            "file_size": file_size,
+            "upload_id": s3_upload_id,
+            "status": "uploading",
+            "entity_type": entity_type,
+            "entity_id": entity_id,
+            "metadata": metadata,
+            "created_at": datetime.utcnow().isoformat(),
+            "updated_at": datetime.utcnow().isoformat(),
+        }
+        ds.create_upload(upload_record)
         
         return created_response({
-            "id": str(db_record["id"]),
+            "id": upload_record["id"],
             "upload_id": s3_upload_id,
             "bucket": bucket_name,
             "bucket_type": bucket_type,
@@ -450,16 +452,8 @@ def complete_upload(event: Dict[str, Any], upload_id: str) -> Dict[str, Any]:
     if not has_access:
         return forbidden_response(error_msg)
     
-    # Get upload record from database
-    upload = execute_query(
-        """
-        SELECT id, application_id, user_id, bucket, s3_key, filename, upload_id, status
-        FROM uploads
-        WHERE id = %s AND application_id = %s
-        """,
-        (upload_id, application_id),
-        fetch_one=True
-    )
+    # Get upload record from datastore
+    upload = ds.get_upload(upload_id)
     
     if not upload:
         return not_found_response("Upload")
@@ -507,16 +501,12 @@ def complete_upload(event: Dict[str, Any], upload_id: str) -> Dict[str, Any]:
         
         location = response.get("Location", f"s3://{bucket_name}/{upload['s3_key']}")
         
-        # Update database record
-        execute_update(
-            """
-            UPDATE uploads
-            SET status = 'completed', completed_at = NOW(), updated_at = NOW()
-            WHERE id = %s
-            RETURNING id
-            """,
-            (upload_id,)
-        )
+        # Update record
+        ds.update_upload(upload_id, {
+            "status": "completed",
+            "completed_at": datetime.utcnow().isoformat(),
+            "updated_at": datetime.utcnow().isoformat()
+        })
         
         # Generate access URL
         # For public bucket: return direct URL
@@ -551,10 +541,7 @@ def complete_upload(event: Dict[str, Any], upload_id: str) -> Dict[str, Any]:
         logger.error(f"S3 error completing multipart upload: {e}")
         
         # Update status to failed
-        execute_update(
-            "UPDATE uploads SET status = 'failed', updated_at = NOW() WHERE id = %s",
-            (upload_id,)
-        )
+        ds.update_upload(upload_id, {"status": "failed", "updated_at": datetime.utcnow().isoformat()})
         
         return server_error_response(f"Failed to complete upload: {str(e)}")
 
@@ -582,15 +569,7 @@ def abort_upload(event: Dict[str, Any], upload_id: str) -> Dict[str, Any]:
         return forbidden_response(error_msg)
     
     # Get upload record
-    upload = execute_query(
-        """
-        SELECT id, application_id, user_id, bucket, s3_key, upload_id, status
-        FROM uploads
-        WHERE id = %s AND application_id = %s
-        """,
-        (upload_id, application_id),
-        fetch_one=True
-    )
+    upload = ds.get_upload(upload_id)
     
     if not upload:
         return not_found_response("Upload")
@@ -613,11 +592,8 @@ def abort_upload(event: Dict[str, Any], upload_id: str) -> Dict[str, Any]:
                 UploadId=upload["upload_id"]
             )
         
-        # Update database record
-        execute_update(
-            "UPDATE uploads SET status = 'aborted', updated_at = NOW() WHERE id = %s",
-            (upload_id,)
-        )
+        # Update record
+        ds.update_upload(upload_id, {"status": "aborted", "updated_at": datetime.utcnow().isoformat()})
         
         return success_response({
             "success": True,
@@ -626,11 +602,8 @@ def abort_upload(event: Dict[str, Any], upload_id: str) -> Dict[str, Any]:
     
     except ClientError as e:
         logger.error(f"S3 error aborting multipart upload: {e}")
-        # Still mark as aborted in DB
-        execute_update(
-            "UPDATE uploads SET status = 'aborted', updated_at = NOW() WHERE id = %s",
-            (upload_id,)
-        )
+        # Still mark as aborted
+        ds.update_upload(upload_id, {"status": "aborted", "updated_at": datetime.utcnow().isoformat()})
         return success_response({
             "success": True,
             "message": "Upload aborted (S3 cleanup may have failed)"
@@ -670,14 +643,7 @@ def get_upload(event: Dict[str, Any], upload_id: str) -> Dict[str, Any]:
     can_access_private = user_role in ("owner", "admin", "editor")
     
     # Get upload record
-    query = """
-        SELECT id, application_id, user_id, bucket, s3_key, filename,
-               content_type, file_size, status, entity_type, entity_id,
-               metadata, created_at, completed_at
-        FROM uploads
-        WHERE id = %s AND application_id = %s
-    """
-    upload = execute_query(query, (upload_id, application_id), fetch_one=True)
+    upload = ds.get_upload(upload_id)
     
     if not upload:
         return not_found_response("Upload")
@@ -750,53 +716,18 @@ def list_uploads(event: Dict[str, Any]) -> Dict[str, Any]:
     page_size = min(int(query_params.get("page_size", 20)), 100)
     offset = (page - 1) * page_size
     
-    # Build filters
-    where_clauses = ["application_id = %s"]
-    params = [application_id]
-    
-    # Non-elevated users can only see their own uploads
+    filters = {"application_id": application_id}
     if not can_view_all:
-        where_clauses.append("user_id = %s")
-        params.append(user_id)
+        filters["user_id"] = user_id
+    status_filter = query_params.get("status")
+    if status_filter:
+        filters["status"] = status_filter
+    if query_params.get("entity_type"):
+        filters["entity_type"] = query_params.get("entity_type")
+    if query_params.get("entity_id"):
+        filters["entity_id"] = query_params.get("entity_id")
     
-    # Optional status filter
-    status = query_params.get("status")
-    if status:
-        where_clauses.append("status = %s")
-        params.append(status)
-    
-    # Optional entity filter
-    entity_type = query_params.get("entity_type")
-    entity_id = query_params.get("entity_id")
-    if entity_type:
-        where_clauses.append("entity_type = %s")
-        params.append(entity_type)
-    if entity_id:
-        where_clauses.append("entity_id = %s")
-        params.append(entity_id)
-    
-    where_sql = " AND ".join(where_clauses)
-    
-    # Get total count
-    count_result = execute_query(
-        f"SELECT COUNT(*) as total FROM uploads WHERE {where_sql}",
-        tuple(params),
-        fetch_one=True
-    )
-    total = count_result["total"] if count_result else 0
-    
-    # Get uploads
-    query = f"""
-        SELECT id, application_id, user_id, bucket, s3_key, filename,
-               content_type, file_size, status, entity_type, entity_id,
-               created_at, completed_at
-        FROM uploads
-        WHERE {where_sql}
-        ORDER BY created_at DESC
-        LIMIT %s OFFSET %s
-    """
-    
-    uploads = execute_query(query, tuple(params) + (page_size, offset))
+    uploads, total = ds.list_uploads(filters=filters, limit=page_size, offset=offset)
     
     # Add URLs for PUBLIC completed uploads only
     # Private files require calling GET /uploads/{id} for access

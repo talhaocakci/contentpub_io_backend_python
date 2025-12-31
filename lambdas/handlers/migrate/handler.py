@@ -8,9 +8,7 @@ import logging
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from shared.db import db_connection
+from contentpub_shared.db import db_connection
 from psycopg2.extras import RealDictCursor
 
 logger = logging.getLogger()
@@ -99,7 +97,7 @@ CREATE TABLE IF NOT EXISTS product_prices (
     name VARCHAR(100) NOT NULL DEFAULT 'Default',
     amount DECIMAL(10, 2) NOT NULL,
     currency VARCHAR(3) NOT NULL DEFAULT 'USD',
-    billing_period VARCHAR(50) NOT NULL DEFAULT 'one_time' CHECK (billing_period IN ('one_time', 'monthly', 'yearly', 'lifetime')),
+    billing_period VARCHAR(50) NOT NULL DEFAULT 'one_time' CHECK (billing_period IN ('one_time', 'monthly', 'annual', 'lifetime')),
     is_default BOOLEAN DEFAULT false,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
@@ -192,7 +190,7 @@ CREATE TABLE IF NOT EXISTS membership_prices (
     name VARCHAR(100) NOT NULL DEFAULT 'Default',
     amount DECIMAL(10, 2) NOT NULL,
     currency VARCHAR(3) NOT NULL DEFAULT 'USD',
-    billing_period VARCHAR(50) NOT NULL CHECK (billing_period IN ('monthly', 'yearly', 'lifetime')),
+    billing_period VARCHAR(50) NOT NULL CHECK (billing_period IN ('monthly', 'annual', 'lifetime')),
     is_default BOOLEAN DEFAULT false,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
@@ -368,6 +366,8 @@ def handler(event, context):
             return run_query(event)
         elif action == "create_purchase":
             return create_purchase(event)
+        elif action == "sync_membership_prices":
+            return sync_membership_prices(event)
         else:
             return run_migration()
     
@@ -584,7 +584,7 @@ def add_app_admin(event):
                 logger.info(f"Updating user ID from {old_user_id} to {user_id}")
                 
                 # Update user_applications to use new ID
-            cur.execute("""
+                cur.execute("""
                     UPDATE user_applications SET user_id = %s WHERE user_id = %s
                 """, (user_id, old_user_id))
                 
@@ -1263,3 +1263,98 @@ def create_purchase(event):
             "purchase": purchase
         }, default=str)
     }
+
+
+def sync_membership_prices(event):
+    """Sync membership prices to Stripe (useful after schema changes)."""
+    membership_id = event.get("membership_id")
+    
+    if not membership_id:
+        return {
+            "statusCode": 400,
+            "body": json.dumps({
+                "success": False,
+                "error": "membership_id is required"
+            })
+        }
+    
+    logger.info(f"Syncing membership prices for: {membership_id}")
+    
+    from contentpub_shared.stripe_utils import sync_membership_to_stripe
+    
+    with db_connection() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            # Get membership and application details
+            cur.execute("""
+                SELECT m.id, m.application_id, m.name, m.status, m.stripe_product_id,
+                       a.stripe_account_id, a.stripe_onboarding_complete, a.stripe_mode
+                FROM memberships m
+                JOIN applications a ON a.id = m.application_id
+                WHERE m.id = %s
+            """, (membership_id,))
+            
+            membership = cur.fetchone()
+            
+            if not membership:
+                return {
+                    "statusCode": 404,
+                    "body": json.dumps({
+                        "success": False,
+                        "error": f"Membership not found: {membership_id}"
+                    })
+                }
+            
+            # Get prices before sync
+            cur.execute("""
+                SELECT id, billing_period, stripe_price_id
+                FROM membership_prices
+                WHERE membership_id = %s AND status = 'active'
+            """, (membership_id,))
+            
+            prices_before = [dict(row) for row in cur.fetchall()]
+            
+            logger.info(f"Prices before sync: {prices_before}")
+            
+            # Perform sync
+            try:
+                stripe_account_id = membership['stripe_account_id'] if membership['stripe_mode'] == 'connect' else None
+                result = sync_membership_to_stripe(
+                    membership=dict(membership),
+                    stripe_account_id=stripe_account_id
+                )
+                
+                logger.info(f"Sync result: {result}")
+                
+                # Get prices after sync
+                cur.execute("""
+                    SELECT id, billing_period, stripe_price_id
+                    FROM membership_prices
+                    WHERE membership_id = %s AND status = 'active'
+                """, (membership_id,))
+                
+                prices_after = [dict(row) for row in cur.fetchall()]
+                
+                logger.info(f"Prices after sync: {prices_after}")
+                
+                return {
+                    "statusCode": 200,
+                    "body": json.dumps({
+                        "success": True,
+                        "membership": dict(membership),
+                        "prices_before": prices_before,
+                        "prices_after": prices_after,
+                        "sync_result": result
+                    }, default=str)
+                }
+                
+            except Exception as e:
+                logger.error(f"Sync failed: {e}")
+                import traceback
+                traceback.print_exc()
+                return {
+                    "statusCode": 500,
+                    "body": json.dumps({
+                        "success": False,
+                        "error": f"Sync failed: {str(e)}"
+                    })
+                }

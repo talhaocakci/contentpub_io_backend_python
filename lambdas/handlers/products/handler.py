@@ -17,16 +17,13 @@ import os
 from typing import Any, Dict
 import sys
 
-# Add shared module to path
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from shared.db import execute_query, execute_insert, execute_update, execute_delete
-from shared.auth import get_user_from_event
-from shared.application import (
+from contentpub_shared.datastore import get_datastore
+from contentpub_shared.auth import get_user_from_event
+from contentpub_shared.application import (
     get_application_id, is_application_admin, 
     require_application, require_application_admin
 )
-from shared.response import (
+from contentpub_shared.response import (
     success_response, created_response, error_response,
     not_found_response, unauthorized_response, forbidden_response,
     paginated_response, validation_error_response, server_error_response
@@ -34,6 +31,9 @@ from shared.response import (
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+# Initialize datastore
+ds = get_datastore()
 
 
 def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
@@ -96,7 +96,7 @@ def list_products(event: Dict[str, Any]) -> Dict[str, Any]:
     logger.info(f"list_products: authorizer keys={list(authorizer.keys()) if authorizer else 'None'}")
     logger.info(f"list_products: authorizer content={json.dumps(authorizer) if authorizer else 'None'}")
     
-    from shared.auth import get_user_id
+    from contentpub_shared.auth import get_user_id
     user_id = get_user_id(event)
     logger.info(f"list_products: user_id={user_id}, application_id={application_id}")
     
@@ -118,83 +118,38 @@ def list_products(event: Dict[str, Any]) -> Dict[str, Any]:
         where_clauses.append("p.status = %s")
         params.append("published")
     
-    where_clause = "WHERE " + " AND ".join(where_clauses)
+    # Get products from DynamoDB
+    all_products = ds.list_products_by_application(application_id)
     
-    # Get total count
-    count_query = f"SELECT COUNT(*) as total FROM products p {where_clause}"
-    count_result = execute_query(count_query, tuple(params), fetch_one=True)
-    total = count_result["total"] if count_result else 0
+    # Apply status filter
+    if admin_user:
+        status = query_params.get("status")
+        if status:
+            all_products = [p for p in all_products if p.get('status') == status]
+    else:
+        all_products = [p for p in all_products if p.get('status') == 'published']
     
-    # Get products with their default price
-    query = f"""
-        SELECT 
-            p.id, p.name, p.slug, p.description, p.thumbnail_url, 
-            p.status, p.application_id, p.created_at, p.updated_at,
-            (
-                SELECT json_agg(json_build_object(
-                    'id', pp.id,
-                    'name', pp.name,
-                    'amount', pp.amount,
-                    'currency', pp.currency,
-                    'billing_period', pp.billing_period,
-                    'is_default', pp.is_default
-                ))
-                FROM product_prices pp
-                WHERE pp.product_id = p.id
-            ) as prices
-        FROM products p
-        {where_clause}
-        ORDER BY p.created_at DESC
-        LIMIT %s OFFSET %s
-    """
+    # Sort by created_at descending
+    all_products.sort(key=lambda x: x.get('created_at', ''), reverse=True)
     
-    query_params_list = params + [page_size, offset]
-    products = execute_query(query, tuple(query_params_list))
+    total = len(all_products)
     
+    # Paginate
+    products = all_products[offset:offset + page_size]
+    
+    # Products already have embedded prices, just return them
     return paginated_response(products, total, page, page_size)
 
 
 def get_product(event: Dict[str, Any], product_id: str) -> Dict[str, Any]:
-    """Get a single product with all prices and contents."""
+    """Get a single product with all prices and contents from DynamoDB."""
     # Require application_id header
     application_id = get_application_id(event)
     if not application_id:
         return error_response("Missing required header: x-application-id", 400)
     
-    query = """
-        SELECT 
-            p.id, p.name, p.slug, p.description, p.thumbnail_url,
-            p.status, p.application_id, p.created_at, p.updated_at,
-            (
-                SELECT json_agg(json_build_object(
-                    'id', pp.id,
-                    'name', pp.name,
-                    'amount', pp.amount,
-                    'currency', pp.currency,
-                    'billing_period', pp.billing_period,
-                    'is_default', pp.is_default
-                ) ORDER BY pp.is_default DESC, pp.amount)
-                FROM product_prices pp
-                WHERE pp.product_id = p.id
-            ) as prices,
-            (
-                SELECT json_agg(json_build_object(
-                    'id', c.id,
-                    'type', c.type,
-                    'title', c.title,
-                    'description', c.description,
-                    'thumbnail_url', c.thumbnail_url,
-                    'order_index', pc.order_index
-                ) ORDER BY pc.order_index)
-                FROM product_contents pc
-                JOIN contents c ON c.id = pc.content_id
-                WHERE pc.product_id = p.id
-            ) as contents
-        FROM products p
-        WHERE p.id = %s AND p.application_id = %s
-    """
-    
-    product = execute_query(query, (product_id, application_id), fetch_one=True)
+    # Get product from DynamoDB
+    product = ds.get_product(product_id)
     
     if not product:
         return not_found_response("Product")
@@ -234,49 +189,54 @@ def create_product(event: Dict[str, Any]) -> Dict[str, Any]:
         return validation_error_response(errors)
     
     # Check slug uniqueness within the application
-    existing = execute_query(
-        "SELECT id FROM products WHERE slug = %s AND application_id = %s",
-        (body["slug"], application_id),
-        fetch_one=True
-    )
+    existing_products = ds.list_products_by_application(application_id)
+    existing = next((p for p in existing_products if p.get("slug") == body["slug"]), None)
     if existing:
         return error_response("Product with this slug already exists in this application", 409)
     
-    # Insert product with application_id
-    query = """
-        INSERT INTO products (application_id, name, slug, description, thumbnail_url, status)
-        VALUES (%s, %s, %s, %s, %s, %s)
-        RETURNING id, application_id, name, slug, description, thumbnail_url, status, created_at, updated_at
-    """
+    # Create product in DynamoDB with embedded prices
+    import uuid
+    from datetime import datetime, timezone
     
-    product = execute_insert(query, (
-        application_id,
-        body["name"],
-        body["slug"],
-        body.get("description"),
-        body.get("thumbnail_url"),
-        body.get("status", "draft")
-    ))
+    product_id = str(uuid.uuid4())
     
-    # Create prices if provided
+    # Build prices array
+    prices = []
     if body.get("prices"):
         for price in body["prices"]:
-            price_query = """
-                INSERT INTO product_prices (product_id, name, amount, currency, billing_period, is_default)
-                VALUES (%s, %s, %s, %s, %s, %s)
-            """
-            execute_insert(price_query, (
-                product["id"],
-                price.get("name", "Default"),
-                price.get("amount", 0),
-                price.get("currency", "USD"),
-                price.get("billing_period", "one_time"),
-                price.get("is_default", False)
-            ), returning=False)
+            prices.append({
+                'id': str(uuid.uuid4()),
+                'name': price.get("name", "Default"),
+                'amount': float(price.get("amount", 0)),
+                'currency': price.get("currency", "USD"),
+                'billing_period': price.get("billing_period", "one_time"),
+                'is_default': price.get("is_default", False)
+            })
     
-    # Create product-content relations if content_ids provided
+    # Build contents array if provided
+    contents = []
     if body.get("content_ids"):
-        _sync_product_contents(product["id"], body["content_ids"])
+        for idx, content_id in enumerate(body["content_ids"]):
+            contents.append({
+                'content_id': content_id,
+                'order_index': idx
+            })
+    
+    product_data = {
+        'id': product_id,
+        'application_id': application_id,
+        'name': body["name"],
+        'slug': body["slug"],
+        'description': body.get("description"),
+        'thumbnail_url': body.get("thumbnail_url"),
+        'status': body.get("status", "draft"),
+        'prices': prices,
+        'contents': contents,
+        'created_at': datetime.now(timezone.utc).isoformat(),
+        'updated_at': datetime.now(timezone.utc).isoformat()
+    }
+    
+    product = ds.create_product(product_data)
     
     return created_response(product)
 
@@ -296,13 +256,9 @@ def update_product(event: Dict[str, Any], product_id: str) -> Dict[str, Any]:
     if not is_application_admin(event, application_id):
         return forbidden_response(f"Admin privileges required for application: {application_id}")
     
-    # Check product exists within this application (include status for sync check)
-    existing = execute_query(
-        "SELECT id, status FROM products WHERE id = %s AND application_id = %s",
-        (product_id, application_id),
-        fetch_one=True
-    )
-    if not existing:
+    # Check product exists within this application
+    existing = ds.get_product(product_id)
+    if not existing or existing.get('application_id') != application_id:
         return not_found_response("Product")
     
     # Parse body
@@ -320,11 +276,8 @@ def update_product(event: Dict[str, Any], product_id: str) -> Dict[str, Any]:
         params.append(body["name"])
     if "slug" in body:
         # Check slug uniqueness within the application
-        slug_check = execute_query(
-            "SELECT id FROM products WHERE slug = %s AND application_id = %s AND id != %s",
-            (body["slug"], application_id, product_id),
-            fetch_one=True
-        )
+        all_products = ds.list_products_by_application(application_id)
+        slug_check = next((p for p in all_products if p['slug'] == body["slug"] and p['id'] != product_id), None)
         if slug_check:
             return error_response("Product with this slug already exists in this application", 409)
         updates.append("slug = %s")
@@ -339,29 +292,34 @@ def update_product(event: Dict[str, Any], product_id: str) -> Dict[str, Any]:
         updates.append("status = %s")
         params.append(body["status"])
     
+    # Build updates dict for DynamoDB
+    update_data = {}
+    if "name" in body:
+        update_data['name'] = body["name"]
+    if "slug" in body:
+        update_data['slug'] = body["slug"]
+    if "description" in body:
+        update_data['description'] = body["description"]
+    if "thumbnail_url" in body:
+        update_data['thumbnail_url'] = body["thumbnail_url"]
+    if "status" in body:
+        update_data['status'] = body["status"]
+    
     # Sync product-content relations if content_ids provided
     if "content_ids" in body:
-        _sync_product_contents(product_id, body["content_ids"])
+        contents = []
+        for idx, content_id in enumerate(body["content_ids"]):
+            contents.append({
+                'content_id': content_id,
+                'order_index': idx
+            })
+        update_data['contents'] = contents
     
-    if not updates:
-        # If only content_ids were updated, still return the product
-        product = execute_query(
-            "SELECT id, application_id, name, slug, description, thumbnail_url, status, created_at, updated_at FROM products WHERE id = %s",
-            (product_id,),
-            fetch_one=True
-        )
-        return success_response(product)
+    from datetime import datetime, timezone
+    update_data['updated_at'] = datetime.now(timezone.utc).isoformat()
     
-    params.append(product_id)
-    
-    query = f"""
-        UPDATE products
-        SET {", ".join(updates)}
-        WHERE id = %s
-        RETURNING id, application_id, name, slug, description, thumbnail_url, status, created_at, updated_at
-    """
-    
-    product = execute_update(query, tuple(params))
+    # Update product in DynamoDB
+    product = ds.update_product(product_id, update_data)
     
     return success_response(product)
 
@@ -382,41 +340,17 @@ def delete_product(event: Dict[str, Any], product_id: str) -> Dict[str, Any]:
         return forbidden_response(f"Admin privileges required for application: {application_id}")
     
     # Check product exists within this application
-    existing = execute_query(
-        "SELECT id FROM products WHERE id = %s AND application_id = %s",
-        (product_id, application_id),
-        fetch_one=True
-    )
-    if not existing:
+    existing = ds.get_product(product_id)
+    if not existing or existing.get('application_id') != application_id:
         return not_found_response("Product")
     
-    # Delete product (cascades to prices and product_contents)
-    execute_delete("DELETE FROM products WHERE id = %s", (product_id,))
+    # Delete product from DynamoDB
+    ds.delete_product(product_id)
     
     return success_response(message="Product deleted successfully")
 
 
-def _sync_product_contents(product_id: str, content_ids: list) -> None:
-    """
-    Sync product-content relationships by deleting all existing relations
-    and reinserting the new ones with proper ordering.
-    
-    Args:
-        product_id: The product UUID
-        content_ids: List of content UUIDs in the desired order
-    """
-    # Delete all existing relations for this product
-    execute_delete("DELETE FROM product_contents WHERE product_id = %s", (product_id,))
-    
-    # Insert new relations with order_index
-    if content_ids:
-        for order_index, content_id in enumerate(content_ids):
-            insert_query = """
-                INSERT INTO product_contents (product_id, content_id, order_index)
-                VALUES (%s, %s, %s)
-                ON CONFLICT (product_id, content_id) DO UPDATE SET order_index = EXCLUDED.order_index
-            """
-            execute_insert(insert_query, (product_id, content_id, order_index), returning=False)
+# _sync_product_contents function removed - contents are now embedded in product object
 
 
 

@@ -7,40 +7,16 @@ locals {
     Environment = var.environment
   }
 
-  # Common database environment variables for Lambda functions
-  db_env_vars = {
-    DB_SECRET_ARN     = module.aurora.credentials_secret_arn
-    DB_PROXY_ENDPOINT = var.create_rds_proxy ? module.aurora.proxy_endpoint : ""
-  }
+  # DynamoDB-only env vars
+  db_env_vars = {}
 
-  # Common VPC config for Lambda functions that need database access
+  # VPC kept for Lambdas (RDS removed)
   db_vpc_config = {
     subnet_ids         = module.vpc.private_subnet_ids
     security_group_ids = [aws_security_group.lambda_db.id]
   }
 
-  # IAM policy for Lambda to access Secrets Manager and RDS
-  db_access_policy = jsonencode({
-    Version = "2012-10-17"
-    Statement = [
-      {
-        Effect = "Allow"
-        Action = [
-          "secretsmanager:GetSecretValue"
-        ]
-        Resource = [module.aurora.credentials_secret_arn]
-      },
-      {
-        Effect = "Allow"
-        Action = [
-          "rds-db:connect"
-        ]
-        Resource = ["*"]
-      }
-    ]
-  })
-
-  # IAM policy for DynamoDB access
+  # IAM policy for DynamoDB access - includes all 10 tables
   dynamodb_access_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -50,16 +26,42 @@ locals {
           "dynamodb:GetItem",
           "dynamodb:PutItem",
           "dynamodb:UpdateItem",
-          "dynamodb:DeleteItem"
+          "dynamodb:DeleteItem",
+          "dynamodb:Query",
+          "dynamodb:Scan",
+          "dynamodb:BatchGetItem",
+          "dynamodb:BatchWriteItem"
         ]
-        Resource = aws_dynamodb_table.user_content_access.arn
+        Resource = [
+          "${module.users_table.table_arn}",
+          "${module.users_table.table_arn}/index/*",
+          "${module.applications_table.table_arn}",
+          "${module.applications_table.table_arn}/index/*",
+          "${module.products_table.table_arn}",
+          "${module.products_table.table_arn}/index/*",
+          "${module.contents_table.table_arn}",
+          "${module.contents_table.table_arn}/index/*",
+          "${module.courses_table.table_arn}",
+          "${module.courses_table.table_arn}/index/*",
+          "${module.memberships_table.table_arn}",
+          "${module.memberships_table.table_arn}/index/*",
+          "${module.coupons_table.table_arn}",
+          "${module.coupons_table.table_arn}/index/*",
+          "${module.transactions_table.table_arn}",
+          "${module.transactions_table.table_arn}/index/*",
+          "${module.user_progress_table.table_arn}",
+          "${module.user_progress_table.table_arn}/index/*",
+          "${module.uploads_table.table_arn}",
+          "${module.uploads_table.table_arn}/index/*"
+        ]
       }
     ]
   })
 
   # Common DynamoDB environment variables
   dynamodb_env_vars = {
-    USER_CONTENT_ACCESS_TABLE = aws_dynamodb_table.user_content_access.name
+    DATASTORE              = "dynamodb"
+    DYNAMODB_TABLE_PREFIX  = "${var.project_name}-${var.environment}-"
   }
 }
 
@@ -86,7 +88,7 @@ module "signed_url_lambda" {
   source_path   = "${path.root}/../lambdas/handlers/signed_url"
 
   layers     = [module.lambda_layer.layer_arn]
-  vpc_config = local.db_vpc_config # Added VPC access for database
+  vpc_config = local.db_vpc_config # keep VPC if needed for private S3
 
   environment_variables = merge(local.db_env_vars, local.dynamodb_env_vars, {
     ENVIRONMENT       = var.environment
@@ -96,22 +98,31 @@ module "signed_url_lambda" {
     SIGNED_URL_EXPIRY = var.signed_url_expiry_seconds
   })
 
-  # IAM policy to allow S3, database, and DynamoDB access
+  # IAM policy to allow S3 and DynamoDB access
   attach_additional_policy = true
-  additional_policy        = local.signed_url_combined_policy
-
-  tags = local.common_tags
-
-  depends_on = [module.aurora]
-}
-
-locals {
-  signed_url_combined_policy = jsonencode({
+  additional_policy        = jsonencode({
     Version = "2012-10-17"
-    Statement = concat(
-      jsondecode(local.db_access_policy).Statement,
-      jsondecode(local.dynamodb_access_policy).Statement,
-      [
+    Statement = [
+      {
+        Effect = "Allow"
+        Action = [
+          "dynamodb:GetItem",
+          "dynamodb:Query",
+          "dynamodb:Scan"
+        ]
+        Resource = [
+          "${module.users_table.table_arn}",
+          "${module.users_table.table_arn}/index/*",
+          "${module.applications_table.table_arn}",
+          "${module.applications_table.table_arn}/index/*",
+          "${module.products_table.table_arn}",
+          "${module.products_table.table_arn}/index/*",
+          "${module.contents_table.table_arn}",
+          "${module.contents_table.table_arn}/index/*",
+          "${module.memberships_table.table_arn}",
+          "${module.memberships_table.table_arn}/index/*"
+        ]
+      },
       {
         Effect = "Allow"
         Action = [
@@ -135,8 +146,11 @@ locals {
         ]
       }
     ]
-    )
   })
+
+  tags = local.common_tags
+
+  # Aurora removed
 }
 
 # ============================================================================
@@ -158,17 +172,15 @@ module "products_lambda" {
   layers     = [module.lambda_layer.layer_arn]
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.dynamodb_env_vars, {
     ENVIRONMENT       = var.environment
     STRIPE_SECRET_KEY = var.stripe_secret_key
   })
 
   attach_additional_policy = true
-  additional_policy        = local.db_access_policy
+  additional_policy        = local.combined_policy
 
   tags = local.common_tags
-
-  depends_on = [module.aurora]
 }
 
 # Courses Lambda
@@ -186,16 +198,16 @@ module "courses_lambda" {
   layers     = [module.lambda_layer.layer_arn]
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.dynamodb_env_vars, {
     ENVIRONMENT = var.environment
   })
 
   attach_additional_policy = true
-  additional_policy        = local.db_access_policy
+  additional_policy        = local.combined_policy
 
   tags = local.common_tags
 
-  depends_on = [module.aurora]
+  # RDS removed
 }
 
 # Contents Lambda
@@ -213,16 +225,16 @@ module "contents_lambda" {
   layers     = [module.lambda_layer.layer_arn]
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.dynamodb_env_vars, {
     ENVIRONMENT = var.environment
   })
 
   attach_additional_policy = true
-  additional_policy        = local.db_access_policy
+  additional_policy        = local.combined_policy
 
   tags = local.common_tags
 
-  depends_on = [module.aurora]
+  # RDS removed
 }
 
 # Memberships Lambda
@@ -250,17 +262,18 @@ module "memberships_lambda" {
 
   tags = local.common_tags
 
-  depends_on = [module.aurora]
+  # RDS removed
 }
 
 locals {
-  memberships_combined_policy = jsonencode({
+  # Combined policy for Lambdas (DynamoDB only)
+  combined_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = concat(
-      jsondecode(local.db_access_policy).Statement,
-      jsondecode(local.dynamodb_access_policy).Statement
-    )
+    Statement = jsondecode(local.dynamodb_access_policy).Statement
   })
+  
+  memberships_combined_policy = local.combined_policy
+  applications_combined_policy = local.combined_policy
 }
 
 # Coupons Lambda
@@ -278,17 +291,17 @@ module "coupons_lambda" {
   layers     = [module.lambda_layer.layer_arn]
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.dynamodb_env_vars, {
     ENVIRONMENT       = var.environment
     STRIPE_SECRET_KEY = var.stripe_secret_key
   })
 
   attach_additional_policy = true
-  additional_policy        = local.db_access_policy
+  additional_policy        = local.combined_policy
 
   tags = local.common_tags
 
-  depends_on = [module.aurora]
+  # RDS removed
 }
 
 # Purchases Lambda
@@ -306,17 +319,17 @@ module "purchases_lambda" {
   layers     = [module.lambda_layer.layer_arn]
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.dynamodb_env_vars, {
     ENVIRONMENT       = var.environment
     STRIPE_SECRET_KEY = var.stripe_secret_key
   })
 
   attach_additional_policy = true
-  additional_policy        = local.db_access_policy
+  additional_policy        = local.combined_policy
 
   tags = local.common_tags
 
-  depends_on = [module.aurora]
+  # RDS removed
 }
 
 # User Lambda
@@ -334,13 +347,13 @@ module "user_lambda" {
   layers     = [module.lambda_layer.layer_arn]
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.dynamodb_env_vars, {
     ENVIRONMENT       = var.environment
     STRIPE_SECRET_KEY = var.stripe_secret_key
   })
 
   attach_additional_policy = true
-  additional_policy        = local.db_access_policy
+  additional_policy = local.dynamodb_access_policy
 
   tags = local.common_tags
 }
@@ -360,16 +373,16 @@ module "applications_lambda" {
   layers     = [module.lambda_layer.layer_arn]
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.dynamodb_env_vars, {
     ENVIRONMENT = var.environment
   })
 
   attach_additional_policy = true
-  additional_policy        = local.db_access_policy
+  additional_policy        = local.applications_combined_policy
 
   tags = local.common_tags
 
-  depends_on = [module.aurora]
+  # RDS removed
 }
 
 # Uploads Lambda (S3 multipart upload management)
@@ -387,7 +400,7 @@ module "uploads_lambda" {
   layers     = [module.lambda_layer.layer_arn]
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.dynamodb_env_vars, {
     ENVIRONMENT    = var.environment
     PUBLIC_BUCKET  = module.s3_public.bucket_name
     PRIVATE_BUCKET = module.s3_private.bucket_name
@@ -396,23 +409,9 @@ module "uploads_lambda" {
   attach_additional_policy = true
   additional_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
-      # Database access via RDS Proxy
-      {
-        Effect = "Allow"
-        Action = [
-          "rds-db:connect"
-        ]
-        Resource = ["*"]
-      },
-      # Secrets Manager for DB credentials
-      {
-        Effect = "Allow"
-        Action = [
-          "secretsmanager:GetSecretValue"
-        ]
-        Resource = [module.aurora.credentials_secret_arn]
-      },
+    Statement = concat(
+      jsondecode(local.dynamodb_access_policy).Statement,
+      [
       # S3 multipart upload permissions
       {
         Effect = "Allow"
@@ -443,38 +442,12 @@ module "uploads_lambda" {
         ]
       }
     ]
+    )
   })
 
   tags = local.common_tags
 
-  depends_on = [module.aurora]
-}
-
-# Migration Lambda (run once to create database tables)
-module "migrate_lambda" {
-  source = "./modules/lambda"
-
-  function_name = "${var.project_name}-migrate"
-  description   = "Database migration Lambda - run once to create tables"
-  handler       = "handler.handler"
-  runtime       = var.lambda_runtime
-  memory_size   = 256
-  timeout       = 300 # 5 minutes for migrations
-  source_path   = "${path.root}/../lambdas/handlers/migrate"
-
-  layers     = [module.lambda_layer.layer_arn]
-  vpc_config = local.db_vpc_config
-
-  environment_variables = merge(local.db_env_vars, {
-    ENVIRONMENT = var.environment
-  })
-
-  attach_additional_policy = true
-  additional_policy        = local.db_access_policy
-
-  tags = local.common_tags
-
-  depends_on = [module.aurora]
+  # RDS removed
 }
 
 # Storefront Lambda (public API for storefront data)
@@ -492,16 +465,16 @@ module "storefront_lambda" {
   layers     = [module.lambda_layer.layer_arn]
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.dynamodb_env_vars, {
     ENVIRONMENT = var.environment
   })
 
   attach_additional_policy = true
-  additional_policy        = local.db_access_policy
+  additional_policy        = local.combined_policy
 
   tags = local.common_tags
 
-  depends_on = [module.aurora]
+  # RDS removed
 }
 
 # ============================================================================
@@ -523,17 +496,17 @@ module "stripe_connect_lambda" {
   layers     = [module.lambda_layer.layer_arn]
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.dynamodb_env_vars, {
     ENVIRONMENT       = var.environment
     STRIPE_SECRET_KEY = var.stripe_secret_key
   })
 
   attach_additional_policy = true
-  additional_policy        = local.db_access_policy
+  additional_policy        = local.combined_policy
 
   tags = local.common_tags
 
-  depends_on = [module.aurora]
+  # RDS removed
 }
 
 # Checkout Lambda (create Stripe Checkout sessions)
@@ -551,18 +524,18 @@ module "checkout_lambda" {
   layers     = [module.lambda_layer.layer_arn]
   vpc_config = local.db_vpc_config
 
-  environment_variables = merge(local.db_env_vars, {
+  environment_variables = merge(local.db_env_vars, local.dynamodb_env_vars, {
     ENVIRONMENT          = var.environment
     STRIPE_SECRET_KEY    = var.stripe_secret_key
     PLATFORM_FEE_PERCENT = var.stripe_platform_fee_percent
   })
 
   attach_additional_policy = true
-  additional_policy        = local.db_access_policy
+  additional_policy        = local.combined_policy
 
   tags = local.common_tags
 
-  depends_on = [module.aurora]
+  # RDS removed
 }
 
 # Stripe Webhook Lambda (handle Stripe events)
@@ -591,16 +564,13 @@ module "stripe_webhook_lambda" {
 
   tags = local.common_tags
 
-  depends_on = [module.aurora]
+  # RDS removed
 }
 
 locals {
   webhook_combined_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = concat(
-      jsondecode(local.db_access_policy).Statement,
-      jsondecode(local.dynamodb_access_policy).Statement
-    )
+    Statement = jsondecode(local.dynamodb_access_policy).Statement
   })
 }
 
@@ -767,244 +737,6 @@ module "cognito" {
 # API GATEWAY
 # ============================================================================
 
-# REST API Gateway
-module "api_gateway_rest" {
-  source = "./modules/api_gateway_rest"
-
-  api_name        = "${var.api_name}-rest"
-  api_description = "REST API for ${var.project_name}"
-  stage_name      = var.api_stage_name
-
-  # Simple routes
-  lambda_integrations = {
-    "checkout" = {
-      http_method          = "POST"
-      resource_path        = "checkout"
-      lambda_invoke_arn    = module.checkout_lambda.invoke_arn
-      lambda_function_name = module.checkout_lambda.function_name
-      require_auth         = true
-    }
-    "stripe-webhook" = {
-      http_method          = "POST"
-      resource_path        = "stripe-webhook"
-      lambda_invoke_arn    = module.stripe_webhook_lambda.invoke_arn
-      lambda_function_name = module.stripe_webhook_lambda.function_name
-      require_auth         = false
-    }
-  }
-
-  # Public CRUD routes - GET operations only (list and get by ID)
-  crud_routes = {
-    "signed-url" = {
-      resource_path        = "signed-url"
-      methods              = ["GET"]
-      lambda_invoke_arn    = module.signed_url_lambda.invoke_arn
-      lambda_function_name = module.signed_url_lambda.function_name
-      has_id_param         = false
-      list_requires_auth   = true
-      read_requires_auth   = true
-      write_requires_auth  = true
-    }
-    # Note: /signed-url/access is handled by the same Lambda via query param action=access
-    # or via HTTP API route /signed-url/access
-    "products" = {
-      resource_path        = "products"
-      methods              = ["GET"]
-      lambda_invoke_arn    = module.products_lambda.invoke_arn
-      lambda_function_name = module.products_lambda.function_name
-      list_requires_auth   = false
-      read_requires_auth   = false
-      write_requires_auth  = true
-    }
-    "courses" = {
-      resource_path        = "courses"
-      methods              = ["GET"]
-      lambda_invoke_arn    = module.courses_lambda.invoke_arn
-      lambda_function_name = module.courses_lambda.function_name
-      list_requires_auth   = false
-      read_requires_auth   = false
-      write_requires_auth  = true
-    }
-    "contents" = {
-      resource_path        = "contents"
-      methods              = ["GET"]
-      lambda_invoke_arn    = module.contents_lambda.invoke_arn
-      lambda_function_name = module.contents_lambda.function_name
-      list_requires_auth   = false
-      read_requires_auth   = false
-      write_requires_auth  = true
-    }
-    "memberships" = {
-      resource_path        = "memberships"
-      methods              = ["GET"]
-      lambda_invoke_arn    = module.memberships_lambda.invoke_arn
-      lambda_function_name = module.memberships_lambda.function_name
-      list_requires_auth   = false
-      read_requires_auth   = false
-      write_requires_auth  = true
-    }
-    "coupons" = {
-      resource_path        = "coupons"
-      methods              = ["GET"]
-      lambda_invoke_arn    = module.coupons_lambda.invoke_arn
-      lambda_function_name = module.coupons_lambda.function_name
-      has_id_param         = true  # Only GET /coupons/{code} for validation, no listing
-      list_requires_auth   = true  # No public listing
-      read_requires_auth   = false # Anyone can validate a coupon code
-      write_requires_auth  = true
-    }
-    "storefront" = {
-      resource_path        = "storefront"
-      methods              = ["GET"]
-      lambda_invoke_arn    = module.storefront_lambda.invoke_arn
-      lambda_function_name = module.storefront_lambda.function_name
-      has_id_param         = true  # GET /storefront/{slug}
-      list_requires_auth   = false # No listing
-      read_requires_auth   = false # Public endpoint
-      write_requires_auth  = true  # No writes
-    }
-  }
-
-  # User-specific routes (all require authentication)
-  user_routes = {
-    "purchases" = {
-      path_part            = "purchases"
-      methods              = ["GET"] # GET list user's purchases only
-      lambda_invoke_arn    = module.user_lambda.invoke_arn
-      lambda_function_name = module.user_lambda.function_name
-    }
-    "memberships" = {
-      path_part            = "memberships"
-      methods              = ["GET"]
-      lambda_invoke_arn    = module.memberships_lambda.invoke_arn
-      lambda_function_name = module.memberships_lambda.function_name
-      has_id_param         = true  # For /user/memberships/{id}/cancel sub-resource
-    }
-    "access" = {
-      path_part            = "access"
-      methods              = ["GET"]
-      lambda_invoke_arn    = module.user_lambda.invoke_arn
-      lambda_function_name = module.user_lambda.function_name
-      # Uses nested path: /user/access/{app-slug}/{content-id}
-      has_nested_params = true
-    }
-    "progress" = {
-      path_part            = "progress"
-      methods              = ["GET", "PUT"]
-      lambda_invoke_arn    = module.user_lambda.invoke_arn
-      lambda_function_name = module.user_lambda.function_name
-      has_id_param         = true
-    }
-  }
-
-  # User sub-resource routes (e.g., /user/memberships/{id}/cancel)
-  user_subresource_routes = {
-    "memberships-cancel" = {
-      parent_route_key     = "memberships"
-      path_part            = "cancel"
-      methods              = ["POST"]
-      lambda_invoke_arn    = module.user_lambda.invoke_arn
-      lambda_function_name = module.user_lambda.function_name
-    }
-  }
-
-  # Admin routes - full CRUD operations (all require authentication)
-  admin_routes = {
-    "applications" = {
-      path_part            = "applications"
-      methods              = ["GET", "POST", "PUT", "DELETE"]
-      lambda_invoke_arn    = module.applications_lambda.invoke_arn
-      lambda_function_name = module.applications_lambda.function_name
-      has_id_param         = true
-    }
-    "products" = {
-      path_part            = "products"
-      methods              = ["GET", "POST", "PUT", "DELETE"]
-      lambda_invoke_arn    = module.products_lambda.invoke_arn
-      lambda_function_name = module.products_lambda.function_name
-      has_id_param         = true
-    }
-    "courses" = {
-      path_part            = "courses"
-      methods              = ["GET", "POST", "PUT", "DELETE"]
-      lambda_invoke_arn    = module.courses_lambda.invoke_arn
-      lambda_function_name = module.courses_lambda.function_name
-      has_id_param         = true
-    }
-    "contents" = {
-      path_part            = "contents"
-      methods              = ["GET", "POST", "PUT", "DELETE"]
-      lambda_invoke_arn    = module.contents_lambda.invoke_arn
-      lambda_function_name = module.contents_lambda.function_name
-      has_id_param         = true
-    }
-    "memberships" = {
-      path_part            = "memberships"
-      methods              = ["GET", "POST", "PUT", "DELETE"]
-      lambda_invoke_arn    = module.memberships_lambda.invoke_arn
-      lambda_function_name = module.memberships_lambda.function_name
-      has_id_param         = true
-    }
-    "coupons" = {
-      path_part            = "coupons"
-      methods              = ["GET", "POST", "PUT", "DELETE"]
-      lambda_invoke_arn    = module.coupons_lambda.invoke_arn
-      lambda_function_name = module.coupons_lambda.function_name
-      has_id_param         = true
-    }
-    "purchases" = {
-      path_part            = "purchases"
-      methods              = ["GET"] # Admin can list all purchases
-      lambda_invoke_arn    = module.purchases_lambda.invoke_arn
-      lambda_function_name = module.purchases_lambda.function_name
-      has_id_param         = true # Admin can view specific purchase details
-    }
-    "uploads" = {
-      path_part            = "uploads"
-      methods              = ["GET", "POST", "PUT", "DELETE"]
-      lambda_invoke_arn    = module.uploads_lambda.invoke_arn
-      lambda_function_name = module.uploads_lambda.function_name
-      has_id_param         = true
-    }
-  }
-
-  # Sub-resource routes (e.g., /contents/{id}/offerings)
-  subresource_routes = {
-    "contents-offerings" = {
-      parent_resource_key  = "contents"
-      path_part            = "offerings"
-      methods              = ["GET"]
-      lambda_invoke_arn    = module.contents_lambda.invoke_arn
-      lambda_function_name = module.contents_lambda.function_name
-      requires_auth        = false
-    }
-  }
-
-  # Nested admin routes (e.g., /admin/stripe/connect)
-  admin_nested_routes = {
-    # Stripe Connect - start onboarding
-    "stripe-connect" = {
-      path_segments        = ["stripe", "connect"]
-      methods              = ["POST"]
-      lambda_invoke_arn    = module.stripe_connect_lambda.invoke_arn
-      lambda_function_name = module.stripe_connect_lambda.function_name
-    }
-    # Stripe Connect - check status
-    "stripe-connect-status" = {
-      path_segments        = ["stripe", "connect", "status"]
-      methods              = ["GET"]
-      lambda_invoke_arn    = module.stripe_connect_lambda.invoke_arn
-      lambda_function_name = module.stripe_connect_lambda.function_name
-    }
-  }
-
-  # Enable Cognito auth for all endpoints
-  enable_cognito_auth   = true
-  cognito_user_pool_arn = module.cognito.user_pool_arn
-
-  tags = local.common_tags
-}
-
 # HTTP API Gateway
 module "api_gateway_http" {
   source = "./modules/api_gateway_http"
@@ -1023,7 +755,11 @@ module "api_gateway_http" {
     "X-Application-Id",
     "X-Content-Id"
   ]
-  cors_allow_origins = ["*"]
+  cors_allow_origins = [
+    "https://contentpub.io",
+    "https://www.contentpub.io",
+    "http://localhost:8081",
+  ]
   cors_allow_methods = ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
 
   lambda_integrations = {
@@ -1100,9 +836,9 @@ module "api_gateway_http" {
       lambda_function_name = module.memberships_lambda.function_name
       requires_auth        = false
     }
-    # Coupons - public validation only (by code)
+    # Coupons - public validation endpoint
     "coupons-validate" = {
-      route_key            = "GET /coupons/{code}"
+      route_key            = "GET /coupons/validate"
       lambda_invoke_arn    = module.coupons_lambda.invoke_arn
       lambda_function_name = module.coupons_lambda.function_name
       requires_auth        = false
@@ -1370,11 +1106,90 @@ module "api_gateway_http" {
   tags = local.common_tags
 }
 
+# New HTTP API driven by OpenAPI spec (v2)
+resource "aws_apigatewayv2_api" "http_openapi" {
+  name          = "${var.api_name}-http-openapi"
+  protocol_type = "HTTP"
+  body          = templatefile("${path.root}/openapi-http.yaml", {
+    signed_url_lambda_arn      = module.signed_url_lambda.invoke_arn
+    products_lambda_arn        = module.products_lambda.invoke_arn
+    courses_lambda_arn         = module.courses_lambda.invoke_arn
+    contents_lambda_arn        = module.contents_lambda.invoke_arn
+    memberships_lambda_arn     = module.memberships_lambda.invoke_arn
+    coupons_lambda_arn         = module.coupons_lambda.invoke_arn
+    storefront_lambda_arn      = module.storefront_lambda.invoke_arn
+    applications_lambda_arn    = module.applications_lambda.invoke_arn
+    user_lambda_arn            = module.user_lambda.invoke_arn
+    purchases_lambda_arn       = module.purchases_lambda.invoke_arn
+    checkout_lambda_arn        = module.checkout_lambda.invoke_arn
+    stripe_webhook_lambda_arn  = module.stripe_webhook_lambda.invoke_arn
+    uploads_lambda_arn         = module.uploads_lambda.invoke_arn
+    stripe_connect_lambda_arn  = module.stripe_connect_lambda.invoke_arn
+    jwt_issuer                 = "https://${module.cognito.user_pool_endpoint}"
+    jwt_audience_web           = module.cognito.web_client_id
+    jwt_audience_mobile        = module.cognito.mobile_client_id
+  })
+
+  cors_configuration {
+    allow_origins = [
+      "https://contentpub.io",
+      "https://www.contentpub.io",
+      "http://localhost:8081"
+    ]
+    allow_methods = ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
+    allow_headers = [
+      "Content-Type",
+      "Authorization",
+      "X-Application-Id",
+      "X-Content-Id",
+      "X-Amz-Date",
+      "X-Api-Key",
+      "X-Amz-Security-Token"
+    ]
+    expose_headers = ["ETag"]
+    max_age        = 300
+  }
+}
+
+resource "aws_apigatewayv2_stage" "http_openapi_stage" {
+  api_id      = aws_apigatewayv2_api.http_openapi.id
+  name        = var.api_stage_name
+  auto_deploy = true
+
+  tags = local.common_tags
+}
+
+# Lambda permissions for HTTP API execution ARN
+resource "aws_lambda_permission" "http_openapi_allow" {
+  for_each = {
+    signed_url_lambda     = module.signed_url_lambda.function_name
+    products_lambda       = module.products_lambda.function_name
+    courses_lambda        = module.courses_lambda.function_name
+    contents_lambda       = module.contents_lambda.function_name
+    memberships_lambda    = module.memberships_lambda.function_name
+    coupons_lambda        = module.coupons_lambda.function_name
+    storefront_lambda     = module.storefront_lambda.function_name
+    applications_lambda   = module.applications_lambda.function_name
+    user_lambda           = module.user_lambda.function_name
+    purchases_lambda      = module.purchases_lambda.function_name
+    checkout_lambda       = module.checkout_lambda.function_name
+    stripe_webhook_lambda = module.stripe_webhook_lambda.function_name
+    uploads_lambda        = module.uploads_lambda.function_name
+    stripe_connect_lambda = module.stripe_connect_lambda.function_name
+  }
+
+  statement_id  = "AllowInvoke-${each.key}-http-openapi"
+  action        = "lambda:InvokeFunction"
+  function_name = each.value
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.http_openapi.execution_arn}/*/*"
+}
+
 # ============================================================================
 # VPC & DATABASE INFRASTRUCTURE
 # ============================================================================
 
-# VPC for Aurora and Lambda
+# VPC for Lambda
 module "vpc" {
   source = "./modules/vpc"
 
@@ -1413,58 +1228,7 @@ resource "aws_security_group" "lambda_db" {
   }
 }
 
-# Aurora Serverless v2 PostgreSQL
-module "aurora" {
-  source = "./modules/aurora"
-
-  cluster_name    = "${var.project_name}-db"
-  region          = var.aws_region
-  vpc_id          = module.vpc.vpc_id
-  subnet_ids      = module.vpc.private_subnet_ids
-  database_name   = var.database_name
-  master_username = var.database_master_username
-
-  # Serverless v2 scaling
-  min_capacity = var.aurora_min_capacity
-  max_capacity = var.aurora_max_capacity
-
-  # Allow Lambda security group to connect
-  allowed_security_groups = [aws_security_group.lambda_db.id]
-  allowed_cidr_blocks     = []
-
-  # RDS Proxy for Lambda connection pooling
-  create_rds_proxy       = var.create_rds_proxy
-  lambda_security_groups = [aws_security_group.lambda_db.id]
-  proxy_debug_logging    = true  # Enable debug logging to diagnose issues
-
-  # Backup and maintenance
-  backup_retention_period = var.aurora_backup_retention_days
-  deletion_protection     = var.aurora_deletion_protection
-  skip_final_snapshot     = var.environment != "prod"
-
-  tags = local.common_tags
-}
-
-# DynamoDB table for user content access cache
-resource "aws_dynamodb_table" "user_content_access" {
-  name         = "${var.project_name}-user-content-access"
-  billing_mode = "PAY_PER_REQUEST" # On-demand pricing, auto-scales
-  hash_key     = "user_id"
-
-  attribute {
-    name = "user_id"
-    type = "S"
-  }
-
-  # TTL for automatic cleanup of expired entries
-  ttl {
-    attribute_name = "ttl"
-    enabled        = true
-  }
-
-  point_in_time_recovery {
-    enabled = true
-  }
-
-  tags = local.common_tags
-}
+# Aurora block removed (RDS decommissioned)
+# DynamoDB tables are now defined in dynamodb.tf
+# The old user_content_access cache table has been removed as user memberships
+# are now embedded in the users table with content_access already calculated.

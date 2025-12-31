@@ -12,19 +12,20 @@ Endpoints:
 
 import json
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, List
 import sys
 import os
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from shared.db import execute_query
-from shared.response import (
+from contentpub_shared.datastore import get_datastore
+from contentpub_shared.response import (
     success_response, error_response, not_found_response, server_error_response
 )
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+# Initialize datastore
+ds = get_datastore()
 
 
 def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
@@ -55,92 +56,33 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 def get_storefront(slug: str) -> Dict[str, Any]:
     """Get storefront data for an application by slug."""
     
-    # Get application by slug
-    application = execute_query(
-        """
-        SELECT 
-            id,
-            name,
-            slug,
-            description,
-            logo_url,
-            domain as website_url
-        FROM applications
-        WHERE slug = %s AND status = 'active'
-        """,
-        (slug,),
-        fetch_one=True
-    )
+    application = ds.get_application_by_slug(slug)
     
     if not application:
+        return not_found_response("Application")
+    if application.get("status") not in ("active", "published", "enabled", None):
         return not_found_response("Application")
     
     application_id = application["id"]
     
-    # Get published products with their prices
-    products = execute_query(
-        """
-        SELECT 
-            p.id,
-            p.name,
-            p.slug,
-            p.description,
-            p.thumbnail_url,
-            COALESCE(
-                (
-                    SELECT json_agg(
-                        json_build_object(
-                            'id', pp.id,
-                            'amount', pp.amount,
-                            'currency', pp.currency,
-                            'billing_period', pp.billing_period,
-                            'is_default', pp.is_default
-                        )
-                        ORDER BY pp.is_default DESC, pp.amount ASC
-                    )
-                    FROM product_prices pp
-                    WHERE pp.product_id = p.id
-                ),
-                '[]'::json
-            ) as prices
-        FROM products p
-        WHERE p.application_id = %s AND p.status = 'published'
-        ORDER BY p.created_at DESC
-        """,
-        (application_id,)
-    )
+    # Get published products with their embedded prices
+    products_all = ds.list_products_by_application(application_id)
+    products = [p for p in products_all if p.get("status") == "published"]
     
-    # Get published memberships with their prices
-    memberships = execute_query(
-        """
-        SELECT 
-            m.id,
-            m.name,
-            m.slug,
-            m.description,
-            COALESCE(
-                (
-                    SELECT json_agg(
-                        json_build_object(
-                            'id', mp.id,
-                            'amount', mp.amount,
-                            'currency', mp.currency,
-                            'billing_period', mp.billing_period,
-                            'is_default', mp.is_default
-                        )
-                        ORDER BY mp.is_default DESC, mp.amount ASC
-                    )
-                    FROM membership_prices mp
-                    WHERE mp.membership_id = m.id
-                ),
-                '[]'::json
-            ) as prices
-        FROM memberships m
-        WHERE m.application_id = %s AND m.status = 'published'
-        ORDER BY m.created_at DESC
-        """,
-        (application_id,)
-    )
+    # Get published memberships with embedded prices/products
+    memberships_all = ds.list_memberships_by_application(application_id)
+    memberships = [m for m in memberships_all if m.get("status") == "published"]
+    
+    # Add trial info to membership prices
+    for membership in memberships:
+        prices = membership.get("prices") or []
+        for price in prices:
+            trial_days = price.get("trial_period_days", 0)
+            price["has_trial"] = trial_days > 0
+            if trial_days > 0:
+                price["trial_text"] = f"{trial_days}-day free trial"
+            else:
+                price["trial_text"] = None
     
     return success_response({
         "application": application,

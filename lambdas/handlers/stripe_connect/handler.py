@@ -8,16 +8,19 @@ from typing import Any, Dict
 
 import stripe
 
-from shared.db import execute_query, execute_update
-from shared.response import (
+from contentpub_shared.datastore import get_datastore
+from contentpub_shared.response import (
     success_response,
     error_response,
     forbidden_response,
 )
-from shared.application import get_application_id, is_application_owner
+from contentpub_shared.application import get_application_id, is_application_owner
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+# Initialize datastore
+ds = get_datastore()
 
 # Initialize Stripe
 stripe.api_key = os.environ.get("STRIPE_SECRET_KEY", "")
@@ -74,11 +77,7 @@ def start_connect_onboarding(event: Dict[str, Any]) -> Dict[str, Any]:
         return error_response("return_url and refresh_url are required", 400)
     
     # Get application
-    application = execute_query(
-        "SELECT id, name, stripe_account_id FROM applications WHERE id = %s",
-        (application_id,),
-        fetch_one=True
-    )
+    application = ds.get_application(application_id)
     
     if not application:
         return error_response("Application not found", 404)
@@ -98,15 +97,7 @@ def start_connect_onboarding(event: Dict[str, Any]) -> Dict[str, Any]:
             stripe_account_id = account.id
             
             # Save to database
-            execute_update(
-                """
-                UPDATE applications 
-                SET stripe_account_id = %s, updated_at = NOW()
-                WHERE id = %s
-                RETURNING id
-                """,
-                (stripe_account_id, application_id)
-            )
+            ds.update_application(application_id, {"stripe_account_id": stripe_account_id})
             logger.info(f"Created Stripe Connect account {stripe_account_id} for app {application_id}")
         
         # Create account link for onboarding
@@ -139,14 +130,7 @@ def get_connect_status(event: Dict[str, Any]) -> Dict[str, Any]:
         return forbidden_response("Only application owners can view Stripe status")
     
     # Get application
-    application = execute_query(
-        """
-        SELECT id, stripe_account_id, stripe_onboarding_complete 
-        FROM applications WHERE id = %s
-        """,
-        (application_id,),
-        fetch_one=True
-    )
+    application = ds.get_application(application_id)
     
     if not application:
         return error_response("Application not found", 404)
@@ -171,15 +155,7 @@ def get_connect_status(event: Dict[str, Any]) -> Dict[str, Any]:
         
         # Update database if onboarding status changed
         if onboarding_complete and not application.get("stripe_onboarding_complete"):
-            execute_update(
-                """
-                UPDATE applications 
-                SET stripe_onboarding_complete = TRUE, updated_at = NOW()
-                WHERE id = %s
-                RETURNING id
-                """,
-                (application_id,)
-            )
+            ds.update_application(application_id, {"stripe_onboarding_complete": True})
             logger.info(f"Marked onboarding complete for app {application_id}")
         
         return success_response({

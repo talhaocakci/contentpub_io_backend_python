@@ -54,7 +54,7 @@ CREATE TABLE product_prices (
     name VARCHAR(100) NOT NULL,
     amount DECIMAL(10, 2) NOT NULL CHECK (amount >= 0),
     currency VARCHAR(3) NOT NULL DEFAULT 'USD',
-    billing_period VARCHAR(50) NOT NULL CHECK (billing_period IN ('one_time', 'monthly', 'yearly', 'lifetime')),
+    billing_period VARCHAR(50) NOT NULL CHECK (billing_period IN ('one_time', 'monthly', 'annual', 'lifetime')),
     is_default BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );
@@ -135,7 +135,7 @@ CREATE TABLE membership_prices (
     name VARCHAR(100) NOT NULL,
     amount DECIMAL(10, 2) NOT NULL CHECK (amount >= 0),
     currency VARCHAR(3) NOT NULL DEFAULT 'USD',
-    billing_period VARCHAR(50) NOT NULL CHECK (billing_period IN ('monthly', 'yearly', 'lifetime')),
+    billing_period VARCHAR(50) NOT NULL CHECK (billing_period IN ('monthly', 'annual', 'lifetime')),
     is_default BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
 );

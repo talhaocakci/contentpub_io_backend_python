@@ -13,16 +13,15 @@ Requires x-application-id header for all requests.
 
 import json
 import logging
-from typing import Any, Dict
+from typing import Any, Dict, List
 import sys
 import os
+from uuid import uuid4
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from shared.db import execute_query, execute_insert, execute_update, execute_delete, get_db_connection
-from shared.auth import get_user_from_event, is_admin
-from shared.application import get_application_id, is_application_admin
-from shared.response import (
+from contentpub_shared.datastore import get_datastore
+from contentpub_shared.auth import get_user_from_event, is_admin
+from contentpub_shared.application import get_application_id, is_application_admin
+from contentpub_shared.response import (
     success_response, created_response, error_response,
     not_found_response, unauthorized_response, forbidden_response,
     paginated_response, validation_error_response, server_error_response
@@ -30,6 +29,9 @@ from shared.response import (
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+# Initialize datastore
+ds = get_datastore()
 
 
 def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
@@ -80,7 +82,7 @@ def list_contents(event: Dict[str, Any]) -> Dict[str, Any]:
     query_params = event.get("queryStringParameters") or {}
     
     # Debug: Log authorizer info
-    from shared.auth import get_user_id
+    from contentpub_shared.auth import get_user_id
     user_id = get_user_id(event)
     logger.info(f"list_contents: user_id={user_id}, application_id={application_id}")
     
@@ -94,48 +96,27 @@ def list_contents(event: Dict[str, Any]) -> Dict[str, Any]:
     content_type = query_params.get("type")
     product_id = query_params.get("product_id")
     
-    # Build filter - always filter by application_id
-    where_clauses = ["application_id = %s"]
-    params = [application_id]
-    
-    # Status filtering based on user type
-    if admin_user:
-        # Application admin: use status filter if provided, otherwise show all
+    # Build datastore filters
+    filters = {}
+    if not admin_user:
+        filters["status"] = "published"
+    else:
         status = query_params.get("status")
         if status:
-            where_clauses.append("status = %s")
-            params.append(status)
-    else:
-        # Regular user: always filter by published
-        where_clauses.append("status = %s")
-        params.append("published")
-    
+            filters["status"] = status
     if content_type:
-        where_clauses.append("type = %s")
-        params.append(content_type)
+        filters["type"] = content_type
+    
+    contents, total = ds.list_contents(application_id, filters=filters, limit=page_size, offset=offset)
+    
+    # If filtering by product_id, do it client-side using product.contents
     if product_id:
-        where_clauses.append("product_id = %s")
-        params.append(product_id)
-    
-    where_sql = "WHERE " + " AND ".join(where_clauses)
-    
-    # Get total count
-    count_query = f"SELECT COUNT(*) as total FROM contents {where_sql}"
-    count_result = execute_query(count_query, tuple(params), fetch_one=True)
-    total = count_result["total"] if count_result else 0
-    
-    # Get contents
-    query = f"""
-        SELECT id, type, title, description, thumbnail_url, 
-               product_id, application_id, status, metadata, created_at, updated_at
-        FROM contents
-        {where_sql}
-        ORDER BY created_at DESC
-        LIMIT %s OFFSET %s
-    """
-    params.extend([page_size, offset])
-    
-    contents = execute_query(query, tuple(params))
+        target_product = ds.get_product(product_id)
+        if not target_product:
+            return paginated_response([], 0, page, page_size)
+        allowed_content_ids = {str(c.get("content_id")) for c in target_product.get("contents", [])}
+        contents = [c for c in contents if str(c.get("id")) in allowed_content_ids]
+        total = len(contents)
     
     return paginated_response(contents, total, page, page_size)
 
@@ -149,45 +130,26 @@ def get_content(event: Dict[str, Any], content_id: str) -> Dict[str, Any]:
     """
     application_id = get_application_id(event)  # May be None
     
-    if application_id:
-        # Header provided - scope by application_id
-        query = """
-            SELECT id, type, title, description, thumbnail_url,
-                   product_id, application_id, status, metadata, created_at, updated_at
-            FROM contents
-            WHERE id = %s AND application_id = %s
-        """
-        content = execute_query(query, (content_id, application_id), fetch_one=True)
-    else:
-        # No header - fetch by content ID only
-        query = """
-            SELECT id, type, title, description, thumbnail_url,
-                   product_id, application_id, status, metadata, created_at, updated_at
-            FROM contents
-            WHERE id = %s
-        """
-        content = execute_query(query, (content_id,), fetch_one=True)
-        
-        if content:
-            # Placeholder for filtering sensitive fields when no app header provided
-            # Currently returning all fields; uncomment below to filter
-            # content = _filter_sensitive_fields(content)
-            pass
-    
+    content = ds.get_content(content_id)
     if not content:
         return not_found_response("Content")
     
-    # Use content's application_id for any other checks if needed
-    content_app_id = content["application_id"]
+    if application_id and content.get("application_id") != application_id:
+        return not_found_response("Content")
     
-    # Get associated product_ids from product_contents table
-    product_ids_query = """
-        SELECT product_id FROM product_contents 
-        WHERE content_id = %s 
-        ORDER BY order_index
-    """
-    product_ids_result = execute_query(product_ids_query, (content_id,))
-    content["product_ids"] = [str(row["product_id"]) for row in product_ids_result]
+    # Determine application_id from content if header missing
+    application_id = application_id or content.get("application_id")
+    
+    # Compute product_ids by scanning products that include this content
+    product_ids: List[str] = []
+    if application_id:
+        products = ds.list_products_by_application(application_id)
+        for p in products:
+            for c in p.get("contents", []):
+                if str(c.get("content_id")) == str(content_id):
+                    product_ids.append(str(p.get("id")))
+                    break
+    content["product_ids"] = product_ids
     
     return success_response(content)
 
@@ -223,81 +185,39 @@ def get_content_offerings(event: Dict[str, Any], content_id: str) -> Dict[str, A
     """
     application_id = get_application_id(event)  # May be None
     
-    if application_id:
-        # Header provided - verify content belongs to this application
-        content_check = execute_query(
-            "SELECT id, application_id FROM contents WHERE id = %s AND application_id = %s",
-            (content_id, application_id),
-            fetch_one=True
-        )
-    else:
-        # No header - fetch content and use its application_id
-        content_check = execute_query(
-            "SELECT id, application_id FROM contents WHERE id = %s",
-            (content_id,),
-            fetch_one=True
-        )
-        if content_check:
-            application_id = content_check["application_id"]
-    
-    if not content_check:
+    content = ds.get_content(content_id)
+    if not content:
         return not_found_response("Content")
     
-    # Get memberships that offer this content (via product_contents -> membership_products)
-    # Include products and prices as nested lists within each membership
-    memberships_query = """
-        SELECT 
-            m.id, 
-            m.name, 
-            m.slug, 
-            m.description,
-            m.status,
-            m.stripe_product_id,
-            (
-                SELECT json_agg(json_build_object(
-                    'id', mp.id,
-                    'name', mp.name,
-                    'amount', mp.amount,
-                    'currency', mp.currency,
-                    'billing_period', mp.billing_period,
-                    'is_default', mp.is_default,
-                    'stripe_price_id', mp.stripe_price_id
-                ) ORDER BY mp.is_default DESC, mp.amount)
-                FROM membership_prices mp
-                WHERE mp.membership_id = m.id AND mp.status = 'active'
-            ) as prices,
-            (
-                SELECT json_agg(json_build_object(
-                    'id', dp.id,
-                    'name', dp.name,
-                    'slug', dp.slug,
-                    'description', dp.description,
-                    'thumbnail_url', dp.thumbnail_url,
-                    'status', dp.status
-                ))
-                FROM (
-                    SELECT DISTINCT p.id, p.name, p.slug, p.description, p.thumbnail_url, p.status
-                    FROM membership_products mprod
-                    INNER JOIN products p ON mprod.product_id = p.id
-                    INNER JOIN product_contents pc ON p.id = pc.product_id
-                    WHERE mprod.membership_id = m.id AND pc.content_id = %s
-                ) dp
-            ) as products
-        FROM memberships m
-        WHERE m.id IN (
-            SELECT DISTINCT mprod.membership_id
-            FROM membership_products mprod
-            INNER JOIN product_contents pc ON mprod.product_id = pc.product_id
-            WHERE pc.content_id = %s
-        )
-        AND m.application_id = %s
-        AND m.status = 'published'
-        ORDER BY m.name
-    """
-    memberships = execute_query(memberships_query, (content_id, content_id, application_id))
+    if application_id and content.get("application_id") != application_id:
+        return not_found_response("Content")
+    
+    application_id = application_id or content.get("application_id")
+    
+    # Build lookup of products that include this content
+    products = ds.list_products_by_application(application_id) if application_id else []
+    products_with_content = []
+    product_ids_with_content = set()
+    for p in products:
+        for c in p.get("contents", []):
+            if str(c.get("content_id")) == str(content_id):
+                products_with_content.append(p)
+                product_ids_with_content.add(str(p.get("id")))
+                break
+    
+    # Get memberships and filter to those referencing the products above
+    memberships = ds.list_memberships_by_application(application_id) if application_id else []
+    filtered_memberships = []
+    for m in memberships:
+        product_ids = [str(pid) for pid in m.get("products", [])]
+        matching_products = [p for p in products_with_content if str(p.get("id")) in product_ids]
+        if matching_products and m.get("status") == "published":
+            m_copy = dict(m)
+            m_copy["products"] = matching_products
+            filtered_memberships.append(m_copy)
     
     return success_response({
-        "memberships": memberships
+        "memberships": filtered_memberships
     })
 
 
@@ -337,30 +257,22 @@ def create_content(event: Dict[str, Any]) -> Dict[str, Any]:
     # Get product_ids from request body
     product_ids = body.get("product_ids", [])
     
-    query = """
-        INSERT INTO contents (application_id, type, title, description, thumbnail_url, product_id, metadata, status)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING id, type, title, description, thumbnail_url, product_id, application_id, metadata, status, created_at
-    """
+    content_payload = {
+        "id": str(uuid4()),
+        "application_id": application_id,
+        "type": body["type"],
+        "title": body["title"],
+        "description": body.get("description"),
+        "thumbnail_url": body.get("thumbnail_url"),
+        "metadata": body.get("metadata", {}),
+        "status": body.get("status", "draft")
+    }
     
-    content = execute_insert(query, (
-        application_id,
-        body["type"],
-        body["title"],
-        body.get("description"),
-        body.get("thumbnail_url"),
-        body.get("product_id"),
-        json.dumps(body.get("metadata", {})),
-        body.get("status", "draft")
-    ))
+    content = ds.create_content(content_payload)
     
-    # Handle product_ids - insert product_contents relations
-    if product_ids and content:
-        content_id = content["id"]
-        _sync_product_contents(content_id, product_ids)
+    # Handle product_ids - update product.contents embeddings
+    _sync_product_contents(application_id, content["id"], product_ids)
         content["product_ids"] = product_ids
-    else:
-        content["product_ids"] = []
     
     return created_response(content)
 
@@ -380,11 +292,7 @@ def update_content(event: Dict[str, Any], content_id: str) -> Dict[str, Any]:
     if not is_application_admin(event, application_id):
         return forbidden_response(f"Admin privileges required for application: {application_id}")
     
-    existing = execute_query(
-        "SELECT id FROM contents WHERE id = %s AND application_id = %s",
-        (content_id, application_id),
-        fetch_one=True
-    )
+    existing = ds.get_content(content_id)
     if not existing:
         return not_found_response("Content")
     
@@ -393,27 +301,18 @@ def update_content(event: Dict[str, Any], content_id: str) -> Dict[str, Any]:
     except json.JSONDecodeError:
         return error_response("Invalid JSON body")
     
-    updates = []
-    params = []
+    updates: Dict[str, Any] = {}
     
     if "title" in body:
-        updates.append("title = %s")
-        params.append(body["title"])
+        updates["title"] = body["title"]
     if "description" in body:
-        updates.append("description = %s")
-        params.append(body["description"])
+        updates["description"] = body["description"]
     if "thumbnail_url" in body:
-        updates.append("thumbnail_url = %s")
-        params.append(body["thumbnail_url"])
+        updates["thumbnail_url"] = body["thumbnail_url"]
     if "metadata" in body:
-        updates.append("metadata = %s")
-        params.append(json.dumps(body["metadata"]))
-    if "product_id" in body:
-        updates.append("product_id = %s")
-        params.append(body["product_id"])
+        updates["metadata"] = body["metadata"]
     if "status" in body:
-        updates.append("status = %s")
-        params.append(body["status"])
+        updates["status"] = body["status"]
     
     # Handle product_ids separately
     product_ids = body.get("product_ids")
@@ -421,74 +320,48 @@ def update_content(event: Dict[str, Any], content_id: str) -> Dict[str, Any]:
     if not updates and product_ids is None:
         return error_response("No fields to update")
     
-    content = None
+    content = ds.update_content(content_id, updates) if updates else existing
     
-    # Update content fields if any
-    if updates:
-        params.append(content_id)
-        query = f"""
-            UPDATE contents SET {", ".join(updates)}
-            WHERE id = %s
-            RETURNING id, type, title, description, thumbnail_url, product_id, application_id, status, metadata, created_at, updated_at
-        """
-        content = execute_update(query, tuple(params))
-    else:
-        # No field updates, just fetch current content
-        content = execute_query(
-            """SELECT id, type, title, description, thumbnail_url, product_id, 
-                      application_id, status, metadata, created_at, updated_at 
-               FROM contents WHERE id = %s""",
-            (content_id,),
-            fetch_one=True
-        )
-    
-    # Handle product_ids - delete existing and re-insert
+    # Handle product_ids - update embeddings
     if product_ids is not None:
-        _sync_product_contents(content_id, product_ids)
+        _sync_product_contents(application_id, content_id, product_ids)
         content["product_ids"] = product_ids
     else:
-        # Fetch current product_ids
-        product_ids_result = execute_query(
-            "SELECT product_id FROM product_contents WHERE content_id = %s ORDER BY order_index",
-            (content_id,)
-        )
-        content["product_ids"] = [str(row["product_id"]) for row in product_ids_result]
+        # Derive current product_ids from products list
+        products = ds.list_products_by_application(application_id)
+        content["product_ids"] = [
+            str(p.get("id")) for p in products
+            if any(str(c.get("content_id")) == str(content_id) for c in p.get("contents", []))
+        ]
     
     return success_response(content)
 
 
-def _sync_product_contents(content_id: str, product_ids: list) -> None:
+def _sync_product_contents(application_id: str, content_id: str, product_ids: list) -> None:
     """
-    Sync product_contents table for a given content.
-    Deletes all existing relations and re-inserts the new ones.
+    Sync product->contents embedding in DynamoDB.
+    For each product in the application:
+      - If in product_ids, ensure content_id is present with correct order.
+      - If not, remove the content reference.
     """
-    conn = get_db_connection()
-    try:
-        with conn.cursor() as cur:
-            # Delete all existing product_contents for this content
-            cur.execute(
-                "DELETE FROM product_contents WHERE content_id = %s",
-                (content_id,)
-            )
-            logger.info(f"Deleted existing product_contents for content {content_id}")
-            
-            # Insert new product_contents with order_index
-            if product_ids:
-                for idx, product_id in enumerate(product_ids):
-                    cur.execute(
-                        """
-                        INSERT INTO product_contents (product_id, content_id, order_index)
-                        VALUES (%s, %s, %s)
-                        ON CONFLICT (product_id, content_id) DO UPDATE SET order_index = EXCLUDED.order_index
-                        """,
-                        (product_id, content_id, idx)
-                    )
-                logger.info(f"Inserted {len(product_ids)} product_contents for content {content_id}")
-            
-            conn.commit()
-    except Exception as e:
-        conn.rollback()
-        logger.error(f"Error syncing product_contents: {e}")
-        raise
-    finally:
-        conn.close()
+    products = ds.list_products_by_application(application_id)
+    desired_order = {str(pid): idx for idx, pid in enumerate(product_ids or [])}
+    
+    for product in products:
+        pid = str(product.get("id"))
+        contents = product.get("contents", []) or []
+        contents_map = {str(c.get("content_id")): c for c in contents}
+        
+        if pid in desired_order:
+            # Ensure presence and order_index
+            if str(content_id) not in contents_map:
+                contents.append({"content_id": content_id, "order_index": desired_order[pid]})
+            else:
+                contents_map[str(content_id)]["order_index"] = desired_order[pid]
+        else:
+            # Remove content from products not selected
+            contents = [c for c in contents if str(c.get("content_id")) != str(content_id)]
+        
+        # Re-sort by order_index
+        contents = sorted(contents, key=lambda x: x.get("order_index", 0))
+        ds.update_product(pid, {"contents": contents})

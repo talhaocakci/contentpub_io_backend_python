@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ContentPub - Coming Soon</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #333;
+        }
+
+        .container {
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+            padding: 60px 40px;
+            max-width: 600px;
+            text-align: center;
+            margin: 20px;
+        }
+
+        .logo {
+            font-size: 48px;
+            margin-bottom: 10px;
+        }
+
+        h1 {
+            font-size: 36px;
+            margin-bottom: 10px;
+            color: #667eea;
+        }
+
+        .subtitle {
+            font-size: 20px;
+            color: #666;
+            margin-bottom: 30px;
+        }
+
+        .status {
+            background: #f0f9ff;
+            border-left: 4px solid #3b82f6;
+            padding: 20px;
+            margin: 30px 0;
+            border-radius: 8px;
+            text-align: left;
+        }
+
+        .status-title {
+            font-weight: bold;
+            color: #3b82f6;
+            margin-bottom: 10px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .status-item {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin: 10px 0;
+            font-size: 14px;
+            color: #444;
+        }
+
+        .check {
+            color: #10b981;
+            font-weight: bold;
+        }
+
+        .info {
+            background: #f9fafb;
+            padding: 20px;
+            border-radius: 8px;
+            margin-top: 20px;
+            font-size: 14px;
+            color: #666;
+            line-height: 1.6;
+        }
+
+        .footer {
+            margin-top: 30px;
+            font-size: 12px;
+            color: #999;
+        }
+
+        @keyframes pulse {
+            0%, 100% { opacity: 1; }
+            50% { opacity: 0.5; }
+        }
+
+        .pulse {
+            animation: pulse 2s ease-in-out infinite;
+        }
+
+        .tech-stack {
+            display: flex;
+            justify-content: center;
+            gap: 15px;
+            margin-top: 20px;
+            flex-wrap: wrap;
+        }
+
+        .tech-badge {
+            background: #667eea;
+            color: white;
+            padding: 8px 16px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 500;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="logo">🚀</div>
+        <h1>ContentPub</h1>
+        <p class="subtitle">Your app is being deployed</p>
+
+        <div class="status">
+            <div class="status-title">
+                <span>✓</span>
+                Infrastructure Status
+            </div>
+            <div class="status-item">
+                <span class="check">✓</span>
+                <span>S3 Bucket Created</span>
+            </div>
+            <div class="status-item">
+                <span class="check">✓</span>
+                <span>CloudFront Distribution Active</span>
+            </div>
+            <div class="status-item">
+                <span class="check">✓</span>
+                <span>SSL Certificate Validated</span>
+            </div>
+            <div class="status-item">
+                <span class="check">✓</span>
+                <span>Custom Domain Configured</span>
+            </div>
+            <div class="status-item">
+                <span class="pulse">⏳</span>
+                <span>Awaiting Expo Build Deployment</span>
+            </div>
+        </div>
+
+        <div class="tech-stack">
+            <span class="tech-badge">AWS S3</span>
+            <span class="tech-badge">CloudFront</span>
+            <span class="tech-badge">ACM</span>
+            <span class="tech-badge">GitHub Actions</span>
+            <span class="tech-badge">OIDC</span>
+        </div>
+
+        <div class="info">
+            <strong>Next Steps:</strong><br>
+            1. Push your Expo app to GitHub<br>
+            2. GitHub Actions will build and deploy automatically<br>
+            3. This placeholder will be replaced with your app<br>
+            4. Visit this URL again in a few minutes!
+        </div>
+
+        <div class="footer">
+            Powered by AWS • Deployed via Terraform<br>
+            <span id="timestamp"></span>
+        </div>
+    </div>
+
+    <script>
+        // Display current timestamp
+        document.getElementById('timestamp').textContent = 
+            'Page loaded: ' + new Date().toLocaleString();
+
+        // Log some info to console
+        console.log('🎉 CloudFront + S3 deployment successful!');
+        console.log('Domain:', window.location.hostname);
+        console.log('Protocol:', window.location.protocol);
+        console.log('Ready for Expo deployment!');
+    </script>
+</body>
+</html>
+

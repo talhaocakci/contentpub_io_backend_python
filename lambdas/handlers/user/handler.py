@@ -17,19 +17,21 @@ from typing import Any, Dict
 import sys
 import os
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from shared.db import execute_query, execute_insert, execute_update
-from shared.auth import get_user_from_event, get_user_id
-from shared.response import (
+from contentpub_shared.datastore import get_datastore
+from contentpub_shared.auth import get_user_from_event, get_user_id
+from contentpub_shared.response import (
     success_response, created_response, error_response,
     not_found_response, unauthorized_response,
     paginated_response, server_error_response
 )
-from shared.stripe_utils import cancel_subscription
+from contentpub_shared.stripe_utils import cancel_subscription
+from contentpub_shared.application import get_user_application_role
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+# Initialize datastore
+ds = get_datastore()
 
 
 def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
@@ -88,28 +90,35 @@ def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
 
 
 def get_user_applications(event: Dict[str, Any]) -> Dict[str, Any]:
-    """Get all applications the user has access to with their roles."""
+    """Get all applications the user has access to with their roles from users.applications."""
     user_id = get_user_id(event)
     
-    query = """
-        SELECT 
-            a.id,
-            a.name,
-            a.slug,
-            a.description,
-            a.logo_url,
-            a.domain,
-            a.status,
-            ua.role,
-            ua.created_at as joined_at
-        FROM user_applications ua
-        JOIN applications a ON a.id = ua.application_id
-        WHERE ua.user_id = %s
-          AND a.status = 'active'
-        ORDER BY ua.created_at DESC
-    """
+    # Get user's applications from embedded data
+    user = ds.get_user(user_id)
+    if not user:
+        return success_response({"items": [], "count": 0})
     
-    applications = execute_query(query, (user_id,))
+    applications_dict = user.get('applications', {})
+    applications = []
+    
+    # Enrich with application details
+    for app_id, app_role_data in applications_dict.items():
+        app = ds.get_application(app_id)
+        if app and app.get('status') == 'active':
+            applications.append({
+                'id': app['id'],
+                'name': app.get('name'),
+                'slug': app.get('slug'),
+                'description': app.get('description'),
+                'logo_url': app.get('logo_url'),
+                'domain': app.get('domain'),
+                'status': app.get('status'),
+                'role': app_role_data.get('role'),
+                'joined_at': app_role_data.get('joined_at')
+            })
+    
+    # Sort by joined_at descending
+    applications.sort(key=lambda x: x.get('joined_at', ''), reverse=True)
     
     return success_response({
         "items": applications,
@@ -119,7 +128,7 @@ def get_user_applications(event: Dict[str, Any]) -> Dict[str, Any]:
 
 def get_user_purchases(event: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Get user's purchase history.
+    Get user's purchase history from DynamoDB.
     
     Query params:
     - membership_id: Filter by specific membership (optional)
@@ -134,47 +143,41 @@ def get_user_purchases(event: Dict[str, Any]) -> Dict[str, Any]:
     offset = (page - 1) * page_size
     membership_id = query_params.get("membership_id")
     
-    # Build WHERE clause
-    where_clauses = ["p.user_id = %s"]
-    params = [user_id]
+    # Get all user's transactions from DynamoDB
+    all_purchases = ds.list_transactions_by_user(user_id)
     
+    # Filter for purchases only (not refunds/cancellations)
+    purchases = [p for p in all_purchases if p.get('type') == 'purchase']
+    
+    # Apply membership filter if specified
     if membership_id:
-        where_clauses.append("p.membership_id = %s")
-        params.append(membership_id)
+        purchases = [p for p in purchases if p.get('membership_id') == membership_id]
     
-    where_clause = " AND ".join(where_clauses)
+    # Sort by created_at descending
+    purchases.sort(key=lambda x: x.get('created_at', ''), reverse=True)
     
-    # Get total count
-    count_result = execute_query(
-        f"SELECT COUNT(*) as total FROM purchases p WHERE {where_clause}",
-        tuple(params),
-        fetch_one=True
-    )
-    total = count_result["total"] if count_result else 0
+    total = len(purchases)
     
-    # Get purchases
-    query = f"""
-        SELECT 
-            p.id, p.product_id, p.membership_id,
-            p.amount, p.discount_amount, p.final_amount,
-            p.status, p.created_at, p.expires_at,
-            prod.name as product_name,
-            prod.thumbnail_url as product_thumbnail,
-            m.name as membership_name,
-            c.code as coupon_code
-        FROM purchases p
-        LEFT JOIN products prod ON prod.id = p.product_id
-        LEFT JOIN memberships m ON m.id = p.membership_id
-        LEFT JOIN coupons c ON c.id = p.coupon_id
-        WHERE {where_clause}
-        ORDER BY p.created_at DESC
-        LIMIT %s OFFSET %s
-    """
+    # Paginate
+    paginated_purchases = purchases[offset:offset + page_size]
     
-    params.extend([page_size, offset])
-    purchases = execute_query(query, tuple(params))
+    # Enrich with product/membership names
+    for p in paginated_purchases:
+        if p.get('product_id'):
+            product = ds.get_product(p['product_id'])
+            if product:
+                p['product_name'] = product.get('name')
+                p['product_thumbnail'] = product.get('thumbnail_url')
+        if p.get('membership_id'):
+            membership = ds.get_membership(p['membership_id'])
+            if membership:
+                p['membership_name'] = membership.get('name')
+        if p.get('coupon_id'):
+            coupon = ds.get_coupon(p['coupon_id'])
+            if coupon:
+                p['coupon_code'] = coupon.get('code')
     
-    return paginated_response(purchases, total, page, page_size)
+    return paginated_response(paginated_purchases, total, page, page_size)
 
 
 def get_user_memberships(event: Dict[str, Any]) -> Dict[str, Any]:
@@ -186,84 +189,100 @@ def get_user_memberships(event: Dict[str, Any]) -> Dict[str, Any]:
     """
     user_id = get_user_id(event)
     
-    # Query active membership purchases with all included products
-    query = """
-        SELECT 
-            pur.id as purchase_id,
-            pur.membership_id,
-            pur.expires_at,
-            pur.created_at as purchased_at,
-            pur.status,
-            pur.billing_period,
-            m.name,
-            m.slug,
-            m.description,
-            (
-                SELECT json_agg(json_build_object(
-                    'id', p.id,
-                    'name', p.name,
-                    'slug', p.slug,
-                    'description', p.description,
-                    'thumbnail_url', p.thumbnail_url,
-                    'status', p.status
-                ) ORDER BY p.name)
-                FROM membership_products mp
-                JOIN products p ON p.id = mp.product_id
-                WHERE mp.membership_id = pur.membership_id
-            ) as products
-        FROM purchases pur
-        JOIN memberships m ON m.id = pur.membership_id
-        WHERE pur.user_id = %s
-          AND pur.membership_id IS NOT NULL
-          AND pur.status = 'completed'
-          AND (pur.expires_at IS NULL OR pur.expires_at > NOW())
-        ORDER BY pur.created_at DESC
-    """
+    # Get user with embedded memberships
+    user = ds.get_user(user_id)
+    if not user:
+        return error_response("User not found", 404)
     
-    results = execute_query(query, (user_id,))
+    # Get memberships from user object
+    user_memberships = user.get('memberships', [])
     
     from datetime import datetime, timezone
     
-    memberships = []
-    
-    for row in results:
-        membership = {
-            "id": str(row.get("membership_id")),
-            "name": row.get("name"),
-            "slug": row.get("slug"),
-            "description": row.get("description"),
-            "purchased_at": row.get("purchased_at").isoformat() if row.get("purchased_at") else None,
-            "expires_at": row.get("expires_at").isoformat() if row.get("expires_at") else None,
-            "billing_period": row.get("billing_period"),
-            "products": row.get("products") or []
+    # Filter active memberships and enrich with membership details
+    result_memberships = []
+    for um in user_memberships:
+        # Skip inactive or expired memberships
+        if um.get('status') not in ['active', 'cancel_pending']:
+            continue
+            
+        # Check expiration
+        expires_at = um.get('expires_at')
+        if expires_at and expires_at != 'lifetime':
+            try:
+                if isinstance(expires_at, str):
+                    expires_dt = datetime.fromisoformat(expires_at.replace('Z', '+00:00'))
+                else:
+                    expires_dt = expires_at
+                if expires_dt < datetime.now(timezone.utc):
+                    continue
+            except:
+                pass
+        
+        # Get full membership details
+        membership = ds.get_membership(um['membership_id'])
+        if not membership:
+            continue
+        
+        # Check if currently in trial period
+        trial_ends_at = um.get("trial_ends_at")
+        is_in_trial = False
+        if trial_ends_at:
+            try:
+                if isinstance(trial_ends_at, str):
+                    trial_dt = datetime.fromisoformat(trial_ends_at.replace('Z', '+00:00'))
+                else:
+                    trial_dt = trial_ends_at
+                is_in_trial = trial_dt > datetime.now(timezone.utc)
+            except:
+                pass
+        
+        result = {
+            "id": str(membership['id']),
+            "name": membership.get('name'),
+            "slug": membership.get('slug'),
+            "description": membership.get('description'),
+            "purchased_at": um.get('starts_at'),
+            "expires_at": um.get('expires_at'),
+            "status": um.get('status'),
+            "trial_ends_at": trial_ends_at,
+            "is_in_trial": is_in_trial,
+            "products": membership.get('products', []),
+            "user_membership": {
+                "id": str(um.get('id')),
+                "user_id": str(user_id),
+                "membership_id": str(um['membership_id']),
+                "status": um.get('status'),
+                "starts_at": um.get('starts_at'),
+                "expires_at": um.get('expires_at'),
+                "trial_ends_at": trial_ends_at,
+                "trial_used": um.get('trial_used', False)
+            }
         }
         
         # Calculate days remaining for expiring memberships
-        if row.get("expires_at"):
-            now = datetime.now(timezone.utc)
-            expires = row.get("expires_at")
-            if expires.tzinfo is None:
-                expires = expires.replace(tzinfo=timezone.utc)
+        if expires_at and expires_at != 'lifetime':
+            try:
+                if isinstance(expires_at, str):
+                    expires_dt = datetime.fromisoformat(expires_at.replace('Z', '+00:00'))
+                else:
+                    expires_dt = expires_at
+                days_remaining = (expires_dt - datetime.now(timezone.utc)).days
+                result["days_remaining"] = max(0, days_remaining)
             
-            days_remaining = (expires - now).days
-            membership["days_remaining"] = max(0, days_remaining)
-            
-            # Set status based on expiration
-            if days_remaining < 0:
-                membership["status"] = "expired"
-            elif days_remaining <= 7:
-                membership["status"] = "expiring_soon"
-            else:
-                membership["status"] = "active"
+            # Add expiring_soon indicator if within 7 days
+                if days_remaining <= 7 and um.get("status") == "active":
+                    result["expiring_soon"] = True
+            except:
+                result["days_remaining"] = None
         else:
-            membership["days_remaining"] = None
-            membership["status"] = "active"  # Lifetime access
+            result["days_remaining"] = None
         
-        memberships.append(membership)
+        result_memberships.append(result)
     
     return success_response({
-        "memberships": memberships,
-        "total": len(memberships)
+        "memberships": result_memberships,
+        "total": len(result_memberships)
     })
 
 
@@ -272,65 +291,74 @@ def check_user_access(event: Dict[str, Any], app_slug: str, content_id: str) -> 
     Check if user has access to specific content within an application.
     
     Access is granted via:
-    1. Product purchase - user bought a product that offers this content
-    2. Membership purchase - user bought a membership that includes a product offering this content
+    1. User is owner/admin of the application
+    2. Product purchase - user bought a product that offers this content
+    3. Membership purchase - user bought a membership that includes a product offering this content
     
     Returns detailed response with has_access boolean and lists of granting products/memberships.
     """
     user_id = get_user_id(event)
     
-    # Resolve app_slug -> application_id
-    app = execute_query(
-        "SELECT id FROM applications WHERE slug = %s AND status = 'active'",
-        (app_slug,),
-        fetch_one=True
-    )
-    if not app:
+    # Resolve app_slug -> application_id using DynamoDB
+    app = ds.get_application_by_slug(app_slug)
+    if not app or app.get('status') != 'active':
         return not_found_response("Application")
     
     application_id = app["id"]
     
-    # Get content info (scoped by application)
-    content = execute_query(
-        "SELECT id, type, title FROM contents WHERE id = %s AND application_id = %s",
-        (content_id, application_id),
-        fetch_one=True
-    )
-    
-    if not content:
+    # Get content info from DynamoDB
+    content = ds.get_content(content_id)
+    if not content or content.get('application_id') != application_id:
         return not_found_response("Content")
     
-    # Check 1: Product purchases granting access (via product_contents, scoped by application)
-    granting_products = execute_query("""
-        SELECT DISTINCT p.id, p.name, pur.expires_at
-        FROM purchases pur
-        JOIN product_contents pc ON pc.product_id = pur.product_id
-        JOIN products p ON p.id = pur.product_id
-        WHERE pur.user_id = %s 
-          AND pc.content_id = %s 
-          AND pur.application_id = %s
-          AND pur.status = 'completed'
-          AND pur.product_id IS NOT NULL
-          AND (pur.expires_at IS NULL OR pur.expires_at > NOW())
-    """, (user_id, content_id, application_id))
+    # Check if user is owner/admin of the application (automatic access)
+    user_role = get_user_application_role(user_id, application_id)
+    if user_role in ('owner', 'admin'):
+        return success_response({
+            "has_access": True,
+            "content_id": content_id,
+            "content_title": content["title"],
+            "access_reason": "application_admin",
+            "role": user_role,
+            "granting_products": [],
+            "granting_memberships": []
+        })
     
-    # Check 2: Membership purchases granting access (via membership_products -> product_contents, scoped by application)
-    granting_memberships = execute_query("""
-        SELECT DISTINCT m.id, m.name, pur.expires_at
-        FROM purchases pur
-        JOIN membership_products mp ON mp.membership_id = pur.membership_id
-        JOIN product_contents pc ON pc.product_id = mp.product_id
-        JOIN memberships m ON m.id = pur.membership_id
-        WHERE pur.user_id = %s
-          AND pc.content_id = %s
-          AND pur.application_id = %s
-          AND pur.status = 'completed'
-          AND pur.membership_id IS NOT NULL
-          AND (pur.expires_at IS NULL OR pur.expires_at > NOW())
-    """, (user_id, content_id, application_id))
+    # Check access via user's memberships (embedded in user object)
+    user = ds.get_user(user_id)
+    granting_products = []
+    granting_memberships = []
+    has_access = False
     
-    # Determine access
-    has_access = len(granting_products) > 0 or len(granting_memberships) > 0
+    if user and user.get('memberships'):
+        from datetime import datetime, timezone
+        now = datetime.now(timezone.utc)
+        
+        for um in user.get('memberships', []):
+            if um.get('status') not in ['active', 'cancel_pending']:
+                continue
+            
+            # Check expiration
+            expires_at = um.get('expires_at')
+            if expires_at and expires_at != 'lifetime':
+                try:
+                    expires_dt = datetime.fromisoformat(expires_at.replace('Z', '+00:00'))
+                    if expires_dt < now:
+                        continue
+                except:
+                    continue
+            
+            # Check if this membership grants access to the content
+            content_access = um.get('content_access', {})
+            if content_id in content_access:
+                has_access = True
+                membership = ds.get_membership(um['membership_id'])
+                if membership:
+                    granting_memberships.append({
+                        'id': membership['id'],
+                        'name': membership.get('name'),
+                        'expires_at': expires_at
+                    })
     
     # Format response with expiration info
     products_response = [
@@ -369,73 +397,55 @@ def get_all_progress(event: Dict[str, Any]) -> Dict[str, Any]:
     page_size = min(int(query_params.get("page_size", 50)), 100)
     offset = (page - 1) * page_size
     
-    count_result = execute_query(
-        "SELECT COUNT(*) as total FROM user_content_progress WHERE user_id = %s",
-        (user_id,),
-        fetch_one=True
-    )
-    total = count_result["total"] if count_result else 0
+    # Get all progress for user from DynamoDB
+    all_progress = ds.list_user_progress(user_id)
     
-    query = """
-        SELECT 
-            ucp.content_id,
-            ucp.progress_percent,
-            ucp.completed,
-            ucp.last_position,
-            ucp.updated_at,
-            c.type,
-            c.title,
-            c.thumbnail_url
-        FROM user_content_progress ucp
-        JOIN contents c ON c.id = ucp.content_id
-        WHERE ucp.user_id = %s
-        ORDER BY ucp.updated_at DESC
-        LIMIT %s OFFSET %s
-    """
+    # Sort by updated_at descending
+    all_progress.sort(key=lambda x: x.get('updated_at', ''), reverse=True)
     
-    progress = execute_query(query, (user_id, page_size, offset))
+    total = len(all_progress)
     
-    return paginated_response(progress, total, page, page_size)
+    # Paginate
+    progress_items = all_progress[offset:offset + page_size]
+    
+    # Enrich with content details
+    for item in progress_items:
+        content = ds.get_content(item['content_id'])
+        if content:
+            item['type'] = content.get('type')
+            item['title'] = content.get('title')
+            item['thumbnail_url'] = content.get('thumbnail_url')
+    
+    return paginated_response(progress_items, total, page, page_size)
 
 
 def get_content_progress(event: Dict[str, Any], content_id: str) -> Dict[str, Any]:
-    """Get progress for specific content."""
+    """Get progress for specific content from DynamoDB."""
     user_id = get_user_id(event)
     
-    query = """
-        SELECT 
-            ucp.content_id,
-            ucp.progress_percent,
-            ucp.completed,
-            ucp.last_position,
-            ucp.updated_at,
-            c.type,
-            c.title
-        FROM user_content_progress ucp
-        JOIN contents c ON c.id = ucp.content_id
-        WHERE ucp.user_id = %s AND ucp.content_id = %s
-    """
-    
-    progress = execute_query(query, (user_id, content_id), fetch_one=True)
+    # Get progress from DynamoDB
+    progress = ds.get_user_progress(user_id, content_id)
     
     if not progress:
         # Return default progress
-        content = execute_query(
-            "SELECT id, type, title FROM contents WHERE id = %s",
-            (content_id,),
-            fetch_one=True
-        )
+        content = ds.get_content(content_id)
         if not content:
             return not_found_response("Content")
         
         return success_response({
             "content_id": content_id,
-            "type": content["type"],
-            "title": content["title"],
+            "type": content.get("type"),
+            "title": content.get("title"),
             "progress_percent": 0,
             "completed": False,
             "last_position": None
         })
+    
+    # Enrich with content details
+    content = ds.get_content(content_id)
+    if content:
+        progress['type'] = content.get('type')
+        progress['title'] = content.get('title')
     
     return success_response(progress)
 
@@ -445,11 +455,7 @@ def update_progress(event: Dict[str, Any], content_id: str) -> Dict[str, Any]:
     user_id = get_user_id(event)
     
     # Verify content exists
-    content = execute_query(
-        "SELECT id FROM contents WHERE id = %s",
-        (content_id,),
-        fetch_one=True
-    )
+    content = ds.get_content(content_id)
     if not content:
         return not_found_response("Content")
     
@@ -466,31 +472,21 @@ def update_progress(event: Dict[str, Any], content_id: str) -> Dict[str, Any]:
     if progress_percent < 0 or progress_percent > 100:
         return error_response("progress_percent must be between 0 and 100")
     
-    # Upsert progress
-    query = """
-        INSERT INTO user_content_progress (user_id, content_id, progress_percent, completed, last_position)
-        VALUES (%s, %s, %s, %s, %s)
-        ON CONFLICT (user_id, content_id) DO UPDATE SET
-            progress_percent = EXCLUDED.progress_percent,
-            completed = EXCLUDED.completed,
-            last_position = EXCLUDED.last_position,
-            updated_at = NOW()
-        RETURNING content_id, progress_percent, completed, last_position, updated_at
-    """
+    # Update progress in DynamoDB
+    from datetime import datetime, timezone
+    progress_data = {
+        'progress_percent': progress_percent,
+        'completed': completed,
+        'last_position': last_position
+    }
     
-    progress = execute_insert(query, (
-        user_id,
-        content_id,
-        progress_percent,
-        completed,
-        last_position
-    ))
+    progress = ds.update_user_progress(user_id, content_id, progress_data)
     
     return success_response(progress)
 
 
 def cancel_user_membership(event: Dict[str, Any]) -> Dict[str, Any]:
-    """Cancel a user's membership subscription at period end."""
+    """Cancel a user's membership subscription. Immediate if in trial, at period end otherwise."""
     user_id = get_user_id(event)
     path_params = event.get("pathParameters") or {}
     membership_id = path_params.get("membership_id") or path_params.get("id")
@@ -498,59 +494,119 @@ def cancel_user_membership(event: Dict[str, Any]) -> Dict[str, Any]:
     if not membership_id:
         return error_response("Membership ID required", 400)
     
-    # Get the active subscription purchase for this membership
-    query = """
-        SELECT 
-            p.id, 
-            p.stripe_subscription_id, 
-            p.stripe_account_id,
-            p.expires_at,
-            p.status
-        FROM purchases p
-        WHERE p.user_id = %s 
-            AND p.membership_id = %s
-            AND p.status IN ('completed', 'active')
-            AND p.stripe_subscription_id IS NOT NULL
-        ORDER BY p.created_at DESC
-        LIMIT 1
-    """
+    # Get user's memberships from embedded data
+    user = ds.get_user(user_id)
+    if not user:
+        return not_found_response("User not found")
     
-    purchase = execute_query(query, (user_id, membership_id), fetch_one=True)
+    # Find the specific membership
+    user_membership = None
+    user_membership_idx = None
+    for idx, um in enumerate(user.get('memberships', [])):
+        if um.get('membership_id') == membership_id and um.get('status') in ['active', 'cancel_pending']:
+            user_membership = um
+            user_membership_idx = idx
+            break
     
-    if not purchase:
+    if not user_membership:
         return not_found_response("No active subscription found for this membership")
     
-    if not purchase.get("stripe_subscription_id"):
+    if not user_membership.get("stripe_subscription_id"):
         return error_response("This membership has no recurring subscription (one-time purchase)", 400)
     
+    # Get application for stripe_account_id
+    membership = ds.get_membership(membership_id)
+    if not membership:
+        return not_found_response("Membership not found")
+    
+    application = ds.get_application(membership['application_id'])
+    stripe_account_id = application.get('stripe_account_id') if application else None
+    
+    # Check if currently in trial period
+    from datetime import datetime, timezone
+    trial_ends_at = user_membership.get("trial_ends_at")
+    is_in_trial = False
+    if trial_ends_at:
+        try:
+            if isinstance(trial_ends_at, str):
+                trial_ends_dt = datetime.fromisoformat(trial_ends_at.replace('Z', '+00:00'))
+            else:
+                trial_ends_dt = trial_ends_at
+                if trial_ends_dt.tzinfo is None:
+                    trial_ends_dt = trial_ends_dt.replace(tzinfo=timezone.utc)
+            is_in_trial = trial_ends_dt > datetime.now(timezone.utc)
+        except:
+            pass
+    
     try:
-        # Cancel the Stripe subscription at period end
-        subscription_data = cancel_subscription(
-            subscription_id=purchase["stripe_subscription_id"],
-            stripe_account_id=purchase["stripe_account_id"],
-            cancel_at_period_end=True
-        )
+        import stripe
+        stripe.api_key = os.environ.get("STRIPE_SECRET_KEY", "")
         
-        # Update purchase status to cancel_pending
-        update_query = """
-            UPDATE purchases 
-            SET status = 'cancel_pending', 
-                cancelled_at = NOW()
-            WHERE id = %s
-            RETURNING id, membership_id, expires_at, cancelled_at, status
-        """
-        
-        updated_purchase = execute_update(update_query, (purchase["id"],))
-        
-        logger.info(f"Cancelled subscription for membership {membership_id}, user {user_id}")
-        
-        return success_response({
-            "message": "Subscription will be cancelled at period end",
-            "membership_id": membership_id,
-            "expires_at": updated_purchase["expires_at"].isoformat() if updated_purchase.get("expires_at") else None,
-            "cancelled_at": updated_purchase["cancelled_at"].isoformat() if updated_purchase.get("cancelled_at") else None,
-            "status": updated_purchase["status"]
-        })
+        if is_in_trial:
+            # IMMEDIATE cancellation for trial - delete subscription
+            logger.info(f"User is in trial period, deleting subscription immediately: {user_membership['stripe_subscription_id']}")
+            
+            if stripe_account_id:
+                stripe.Subscription.delete(
+                    user_membership["stripe_subscription_id"],
+                    stripe_account=stripe_account_id
+                )
+            else:
+                stripe.Subscription.delete(user_membership["stripe_subscription_id"])
+            
+            # Update membership status in users table
+            user_membership['status'] = 'cancelled'
+            user_membership['cancelled_at'] = datetime.now(timezone.utc).isoformat()
+            user_membership['expires_at'] = datetime.now(timezone.utc).isoformat()
+            user_membership['updated_at'] = datetime.now(timezone.utc).isoformat()
+            
+            # Update the memberships list in user
+            memberships = user.get('memberships', [])
+            if user_membership_idx is not None:
+                memberships[user_membership_idx] = user_membership
+            
+            # Update user in DynamoDB
+            ds.update_user(user_id, {'memberships': memberships})
+            
+            logger.info(f"Immediately cancelled trial subscription for membership {membership_id}, user {user_id}")
+            
+            return success_response({
+                "message": "Trial subscription cancelled immediately",
+                "membership_id": membership_id,
+                "expires_at": user_membership["expires_at"],
+                "status": user_membership["status"],
+                "cancelled_immediately": True
+            })
+        else:
+            # Regular cancellation - at period end
+            subscription_data = cancel_subscription(
+                subscription_id=user_membership["stripe_subscription_id"],
+                stripe_account_id=stripe_account_id,
+                cancel_at_period_end=True
+            )
+            
+            # Update membership status to cancel_pending in users table
+            user_membership['status'] = 'cancel_pending'
+            user_membership['cancelled_at'] = datetime.now(timezone.utc).isoformat()
+            user_membership['updated_at'] = datetime.now(timezone.utc).isoformat()
+            
+            # Update the memberships list in user
+            memberships = user.get('memberships', [])
+            if user_membership_idx is not None:
+                memberships[user_membership_idx] = user_membership
+            
+            # Update user in DynamoDB
+            ds.update_user(user_id, {'memberships': memberships})
+            
+            logger.info(f"Cancelled subscription for membership {membership_id}, user {user_id}")
+            
+            return success_response({
+                "message": "Subscription will be cancelled at period end",
+                "membership_id": membership_id,
+                "expires_at": user_membership["expires_at"],
+                "status": user_membership["status"],
+                "cancelled_immediately": False
+            })
         
     except Exception as e:
         logger.error(f"Error cancelling subscription: {e}", exc_info=True)

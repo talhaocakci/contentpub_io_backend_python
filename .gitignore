@@ -83,6 +83,9 @@ lambdas/layers/**/layer.zip
 lambdas/handlers/**/*.zip
 lambdas/dist/
 
+# Lambda handler shared directories (legacy - now using Lambda Layer)
+lambdas/handlers/*/shared/
+
 # Logs
 *.log
 

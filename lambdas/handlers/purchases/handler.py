@@ -17,20 +17,21 @@ from decimal import Decimal
 from datetime import datetime
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-
-from shared.db import execute_query, execute_insert, execute_update
-from shared.auth import get_user_from_event, get_user_id
-from shared.application import get_application_id, is_application_admin
-from shared.response import (
+from contentpub_shared.datastore import get_datastore
+from contentpub_shared.auth import get_user_from_event, get_user_id
+from contentpub_shared.application import get_application_id, is_application_admin
+from contentpub_shared.response import (
     success_response, created_response, error_response,
     not_found_response, unauthorized_response, forbidden_response,
     paginated_response, validation_error_response, server_error_response
 )
-from shared.stripe_utils import create_refund, cancel_subscription
+from contentpub_shared.stripe_utils import create_refund, cancel_subscription
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
+
+# Initialize datastore
+ds = get_datastore()
 
 
 def handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
@@ -115,65 +116,45 @@ def create_purchase(event: Dict[str, Any]) -> Dict[str, Any]:
     price_id = body.get("price_id")
     
     if body.get("product_id"):
-        # Verify product belongs to this application
-        product_check = execute_query(
-            "SELECT id, name FROM products WHERE id = %s AND application_id = %s",
-            (body["product_id"], application_id),
-            fetch_one=True
-        )
-        if not product_check:
+        # Get product from DynamoDB
+        product = ds.get_product(body["product_id"])
+        if not product or product.get('application_id') != application_id:
             return error_response("Product not found in this application", 404)
         
-        item_name = product_check["name"]
+        item_name = product["name"]
         
+        # Find price in embedded prices array
+        prices = product.get('prices', [])
         if price_id:
-            price = execute_query(
-                "SELECT amount, name FROM product_prices WHERE id = %s AND product_id = %s",
-                (price_id, body["product_id"]),
-                fetch_one=True
-            )
+            price = next((p for p in prices if p['id'] == price_id), None)
         else:
-            price = execute_query(
-                "SELECT id, amount, name FROM product_prices WHERE product_id = %s AND is_default = true",
-                (body["product_id"],),
-                fetch_one=True
-            )
+            price = next((p for p in prices if p.get('is_default')), None)
         
         if not price:
             return error_response("Product price not found", 400)
         
-        amount = price["amount"]
+        amount = Decimal(str(price["amount"]))
         price_id = price.get("id", price_id)
     
     elif body.get("membership_id"):
-        # Verify membership belongs to this application
-        membership_check = execute_query(
-            "SELECT id, name FROM memberships WHERE id = %s AND application_id = %s",
-            (body["membership_id"], application_id),
-            fetch_one=True
-        )
-        if not membership_check:
+        # Get membership from DynamoDB
+        membership = ds.get_membership(body["membership_id"])
+        if not membership or membership.get('application_id') != application_id:
             return error_response("Membership not found in this application", 404)
         
-        item_name = membership_check["name"]
+        item_name = membership["name"]
         
+        # Find price in embedded prices array
+        prices = membership.get('prices', [])
         if price_id:
-            price = execute_query(
-                "SELECT amount, name FROM membership_prices WHERE id = %s AND membership_id = %s",
-                (price_id, body["membership_id"]),
-                fetch_one=True
-            )
+            price = next((p for p in prices if p['id'] == price_id), None)
         else:
-            price = execute_query(
-                "SELECT id, amount, name FROM membership_prices WHERE membership_id = %s AND is_default = true",
-                (body["membership_id"],),
-                fetch_one=True
-            )
+            price = next((p for p in prices if p.get('is_default')), None)
         
         if not price:
             return error_response("Membership price not found", 400)
         
-        amount = price["amount"]
+        amount = Decimal(str(price["amount"]))
         price_id = price.get("id", price_id)
     
     # Apply coupon if provided
@@ -181,16 +162,31 @@ def create_purchase(event: Dict[str, Any]) -> Dict[str, Any]:
     discount = Decimal("0")
     
     if body.get("coupon_code"):
-        coupon = execute_query("""
-            SELECT id, discount_type, discount_value, applies_to
-            FROM coupons
-            WHERE code = %s AND application_id = %s
-              AND (valid_from IS NULL OR valid_from <= NOW())
-              AND (valid_until IS NULL OR valid_until >= NOW())
-              AND (max_uses IS NULL OR current_uses < max_uses)
-        """, (body["coupon_code"].upper(), application_id), fetch_one=True)
+        # Get coupon by code from DynamoDB
+        coupon = ds.get_coupon_by_code(body["coupon_code"].upper(), application_id)
         
+        # Validate coupon is still valid
         if coupon:
+            from datetime import datetime, timezone
+            now = datetime.now(timezone.utc)
+            valid = True
+            
+            if coupon.get('valid_from'):
+                valid_from = datetime.fromisoformat(coupon['valid_from'].replace('Z', '+00:00'))
+                if now < valid_from:
+                    valid = False
+            
+            if coupon.get('valid_until'):
+                valid_until = datetime.fromisoformat(coupon['valid_until'].replace('Z', '+00:00'))
+                if now > valid_until:
+                    valid = False
+            
+            max_uses = coupon.get('max_uses')
+            current_uses = coupon.get('current_uses', 0)
+            if max_uses and current_uses >= max_uses:
+                valid = False
+        
+        if coupon and valid:
             # Check if coupon applies
             applies = False
             if body.get("product_id") and coupon["applies_to"] in ("product", "all"):
@@ -209,68 +205,70 @@ def create_purchase(event: Dict[str, Any]) -> Dict[str, Any]:
                 if discount > amount:
                     discount = amount
                 
-                # Update coupon usage
-                execute_update(
-                    "UPDATE coupons SET current_uses = current_uses + 1 WHERE id = %s",
-                    (coupon_id,),
-                    returning=False
-                )
+                # Update coupon usage in DynamoDB
+                current_uses = int(coupon.get('current_uses', 0)) + 1
+                ds.update_coupon(coupon_id, {'current_uses': current_uses})
     
     final_amount = amount - discount
     
     # Determine price_type
     price_type = "product" if body.get("product_id") else "membership"
     
-    # Create purchase record with application_id
-    query = """
-        INSERT INTO purchases (
-            application_id, user_id, product_id, membership_id, 
-            price_id, price_type, coupon_id,
-            original_amount, discount_amount, amount_paid,
-            currency, billing_email, status
-        )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        RETURNING id, application_id, user_id, product_id, membership_id, coupon_id,
-                  original_amount, discount_amount, amount_paid, status, created_at
-    """
+    # Create transaction in DynamoDB (renamed from purchases)
+    import uuid
+    from datetime import datetime, timezone
     
-    purchase = execute_insert(query, (
-        application_id,
-        user_id,
-        body.get("product_id"),
-        body.get("membership_id"),
-        price_id,
-        price_type,
-        coupon_id,
-        amount,
-        discount,
-        final_amount,
-        body.get("currency", "USD"),
-        user_email,
-        "completed"  # In real app, this would be "pending" until payment confirms
-    ))
+    transaction_data = {
+        'id': str(uuid.uuid4()),
+        'application_id': application_id,
+        'user_id': user_id,
+        'product_id': body.get("product_id"),
+        'membership_id': body.get("membership_id"),
+        'price_id': price_id,
+        'price_type': price_type,
+        'coupon_id': coupon_id,
+        'original_amount': float(amount),
+        'discount_amount': float(discount),
+        'amount_paid': float(final_amount),
+        'currency': body.get("currency", "USD"),
+        'billing_email': user_email,
+        'status': "completed",
+        'type': "purchase",
+        'created_at': datetime.now(timezone.utc).isoformat()
+    }
     
-    # If membership purchase, create user_membership record
+    purchase = ds.create_transaction(transaction_data)
+    
+    # If membership purchase, add to user's memberships array
     if body.get("membership_id"):
-        # Determine expiry based on price billing period
-        billing_period_query = execute_query(
-            "SELECT billing_period FROM membership_prices WHERE id = %s",
-            (price_id,),
-            fetch_one=True
-        )
-        billing_period = billing_period_query["billing_period"] if billing_period_query else "monthly"
+        # Get billing period from price
+        billing_period = price.get('billing_period', 'monthly')
         
-        interval_map = {
-            "monthly": "1 month",
-            "yearly": "1 year",
-            "lifetime": "100 years"
-        }
-        interval = interval_map.get(billing_period, "1 month")
+        # Calculate expiry
+        from dateutil.relativedelta import relativedelta
+        now = datetime.now(timezone.utc)
+        if billing_period == "lifetime":
+            expires_at = "lifetime"
+        elif billing_period == "annual":
+            expires_at = (now + relativedelta(years=1)).isoformat()
+        else:  # monthly
+            expires_at = (now + relativedelta(months=1)).isoformat()
         
-        execute_insert(f"""
-            INSERT INTO user_memberships (user_id, membership_id, price_id, status, expires_at)
-            VALUES (%s, %s, %s, 'active', NOW() + INTERVAL '{interval}')
-        """, (user_id, body["membership_id"], price_id), returning=False)
+        # Get user and update memberships
+        user_data = ds.get_user(user_id)
+        if user_data:
+            memberships = user_data.get('memberships', [])
+            new_membership = {
+                'id': str(uuid.uuid4()),
+                'membership_id': body["membership_id"],
+                'price_id': price_id,
+                'status': 'active',
+                'starts_at': now.isoformat(),
+                'expires_at': expires_at,
+                'created_at': now.isoformat()
+            }
+            memberships.append(new_membership)
+            ds.update_user(user_id, {'memberships': memberships})
     
     purchase["item_name"] = item_name
     
@@ -291,24 +289,10 @@ def get_purchase(event: Dict[str, Any], purchase_id: str) -> Dict[str, Any]:
     user_id = user.get("sub")
     admin = is_application_admin(event, application_id)
     
-    query = """
-        SELECT 
-            p.id, p.application_id, p.user_id, p.product_id, p.membership_id,
-            p.original_amount, p.discount_amount, p.amount_paid,
-            p.status, p.created_at,
-            prod.name as product_name,
-            m.name as membership_name,
-            c.code as coupon_code
-        FROM purchases p
-        LEFT JOIN products prod ON prod.id = p.product_id
-        LEFT JOIN memberships m ON m.id = p.membership_id
-        LEFT JOIN coupons c ON c.id = p.coupon_id
-        WHERE p.id = %s AND p.application_id = %s
-    """
+    # Get transaction from DynamoDB
+    purchase = ds.get_transaction(purchase_id)
     
-    purchase = execute_query(query, (purchase_id, application_id), fetch_one=True)
-    
-    if not purchase:
+    if not purchase or purchase.get('application_id') != application_id:
         return not_found_response("Purchase")
     
     # Check ownership
@@ -355,31 +339,38 @@ def list_purchases_admin(event: Dict[str, Any]) -> Dict[str, Any]:
     
     where_sql = "WHERE " + " AND ".join(where_clauses)
     
-    # Get total count
-    count_query = f"SELECT COUNT(*) as total FROM purchases p {where_sql}"
-    count_result = execute_query(count_query, tuple(params), fetch_one=True)
-    total = count_result["total"] if count_result else 0
+    # Get transactions from DynamoDB filtered by application
+    all_purchases = ds.list_transactions_by_application(application_id)
     
-    # Get purchases
-    query = f"""
-        SELECT 
-            p.id, p.application_id, p.user_id, p.product_id, p.membership_id,
-            p.original_amount, p.discount_amount, p.amount_paid,
-            p.status, p.created_at,
-            prod.name as product_name,
-            m.name as membership_name,
-            c.code as coupon_code
-        FROM purchases p
-        LEFT JOIN products prod ON prod.id = p.product_id
-        LEFT JOIN memberships m ON m.id = p.membership_id
-        LEFT JOIN coupons c ON c.id = p.coupon_id
-        {where_sql}
-        ORDER BY p.created_at DESC
-        LIMIT %s OFFSET %s
-    """
-    params.extend([page_size, offset])
+    # Apply filters
+    filtered_purchases = []
+    for p in all_purchases:
+        if p.get('type') != 'purchase':
+            continue
+        if user_id_filter and p.get('user_id') != user_id_filter:
+            continue
+        if status_filter and p.get('status') != status_filter:
+            continue
+        filtered_purchases.append(p)
     
-    purchases = execute_query(query, tuple(params))
+    # Sort by created_at descending
+    filtered_purchases.sort(key=lambda x: x.get('created_at', ''), reverse=True)
+    
+    # Paginate
+    total = len(filtered_purchases)
+    purchases = filtered_purchases[offset:offset + page_size]
+    
+    # Enrich with product/membership/coupon names
+    for p in purchases:
+        if p.get('product_id'):
+            product = ds.get_product(p['product_id'])
+            p['product_name'] = product.get('name') if product else None
+        if p.get('membership_id'):
+            membership = ds.get_membership(p['membership_id'])
+            p['membership_name'] = membership.get('name') if membership else None
+        if p.get('coupon_id'):
+            coupon = ds.get_coupon(p['coupon_id'])
+            p['coupon_code'] = coupon.get('code') if coupon else None
     
     return paginated_response(purchases, total, page, page_size)
 
@@ -400,17 +391,16 @@ def refund_purchase(event: Dict[str, Any], purchase_id: str) -> Dict[str, Any]:
     if not is_application_admin(event, application_id):
         return forbidden_response(f"Admin privileges required for application: {application_id}")
     
-    # Get purchase
-    purchase = execute_query(
-        """
-        SELECT p.*, a.stripe_account_id 
-        FROM purchases p
-        JOIN applications a ON a.id = p.application_id
-        WHERE p.id = %s AND p.application_id = %s
-        """,
-        (purchase_id, application_id),
-        fetch_one=True
-    )
+    # Get purchase from DynamoDB
+    purchase = ds.get_transaction(purchase_id)
+    
+    if not purchase or purchase.get('application_id') != application_id:
+        return not_found_response("Purchase")
+    
+    # Get application for stripe_account_id
+    application = ds.get_application(application_id)
+    if application:
+        purchase['stripe_account_id'] = application.get('stripe_account_id')
     
     if not purchase:
         return not_found_response("Purchase")
@@ -448,20 +438,15 @@ def refund_purchase(event: Dict[str, Any], purchase_id: str) -> Dict[str, Any]:
             reason=reason
         )
         
-        # Update purchase status (will be confirmed via webhook)
+        # Update purchase status in DynamoDB (will be confirmed via webhook)
         refund_amount = body.get("amount") or purchase.get("amount_paid", 0)
-        execute_update(
-            """
-            UPDATE purchases 
-            SET status = 'refund_pending', 
-                stripe_refund_id = %s,
-                refund_amount = %s,
-                updated_at = NOW()
-            WHERE id = %s
-            RETURNING id
-            """,
-            (refund_id, refund_amount, purchase_id)
-        )
+        from datetime import datetime, timezone
+        ds.update_transaction(purchase_id, {
+            'status': 'refund_pending',
+            'stripe_refund_id': refund_id,
+            'refund_amount': float(refund_amount),
+            'updated_at': datetime.now(timezone.utc).isoformat()
+        })
         
         return success_response({
             "refund_id": refund_id,
@@ -492,23 +477,19 @@ def cancel_purchase_subscription(event: Dict[str, Any], purchase_id: str) -> Dic
     user_id = user.get("sub")
     admin = is_application_admin(event, application_id)
     
-    # Get purchase
-    purchase = execute_query(
-        """
-        SELECT p.*, a.stripe_account_id 
-        FROM purchases p
-        JOIN applications a ON a.id = p.application_id
-        WHERE p.id = %s AND p.application_id = %s
-        """,
-        (purchase_id, application_id),
-        fetch_one=True
-    )
+    # Get purchase from DynamoDB
+    purchase = ds.get_transaction(purchase_id)
     
-    if not purchase:
+    if not purchase or purchase.get('application_id') != application_id:
         return not_found_response("Purchase")
     
+    # Get application for stripe_account_id
+    application = ds.get_application(application_id)
+    if application:
+        purchase['stripe_account_id'] = application.get('stripe_account_id')
+    
     # Check authorization
-    if not admin and purchase["user_id"] != user_id:
+    if not admin and purchase.get("user_id") != user_id:
         return forbidden_response("You can only cancel your own subscriptions")
     
     if not purchase.get("stripe_subscription_id"):
@@ -535,24 +516,20 @@ def cancel_purchase_subscription(event: Dict[str, Any], purchase_id: str) -> Dic
             cancel_at_period_end=cancel_at_period_end
         )
         
-        # Update purchase status
+        # Update purchase status in DynamoDB
         new_status = "cancel_pending" if cancel_at_period_end else "cancelled"
         expires_at = None
         if result.get("current_period_end"):
+            from datetime import datetime, timezone
             expires_at = datetime.utcfromtimestamp(result["current_period_end"])
         
-        execute_update(
-            """
-            UPDATE purchases 
-            SET status = %s, 
-                expires_at = %s,
-                cancelled_at = NOW(),
-                updated_at = NOW()
-            WHERE id = %s
-            RETURNING id
-            """,
-            (new_status, expires_at, purchase_id)
-        )
+        now = datetime.now(timezone.utc)
+        ds.update_transaction(purchase_id, {
+            'status': new_status,
+            'expires_at': expires_at.isoformat() if expires_at else None,
+            'cancelled_at': now.isoformat(),
+            'updated_at': now.isoformat()
+        })
         
         return success_response({
             "status": new_status,

@@ -26,22 +26,17 @@ HANDLERS=(
     "pre_token"
 )
 
-# Copy shared module to each handler for packaging
-SHARED_DIR="$HANDLERS_DIR/shared"
-
+# Clean up any old shared directories (legacy from previous architecture)
 for handler in "${HANDLERS[@]}"; do
     handler_path="$HANDLERS_DIR/$handler"
     
     if [ -d "$handler_path" ]; then
         echo "Processing $handler..."
         
-        # Clean up any existing shared copy
+        # Remove legacy shared directory if it exists
+        if [ -d "$handler_path/shared" ]; then
+            echo "  Removing legacy shared directory..."
         rm -rf "$handler_path/shared"
-        
-        # Copy shared module (except __pycache__)
-        if [ -d "$SHARED_DIR" ]; then
-            cp -r "$SHARED_DIR" "$handler_path/"
-            find "$handler_path/shared" -type d -name "__pycache__" -exec rm -rf {} + 2>/dev/null || true
         fi
         
         # Clean up any pycache in the handler

@@ -276,7 +276,7 @@ applications           -- Multi-tenant applications
 
 -- Product Catalog
 products               -- Sellable products
-product_prices         -- Pricing tiers (one-time, monthly, yearly, lifetime)
+product_prices         -- Pricing tiers (one-time, monthly, annual, lifetime)
 product_contents       -- Products contain multiple contents
 
 -- Content Management

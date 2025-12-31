@@ -32,7 +32,7 @@ INSERT INTO product_prices (product_id, name, amount, currency, billing_period, 
     ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'One-time Purchase', 199.00, 'USD', 'one_time', true),
     ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Monthly Access', 29.00, 'USD', 'monthly', false),
     ('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Lifetime Access', 149.00, 'USD', 'lifetime', true),
-    ('cccccccc-cccc-cccc-cccc-cccccccccccc', 'Annual Access', 299.00, 'USD', 'yearly', true);
+    ('cccccccc-cccc-cccc-cccc-cccccccccccc', 'Annual Access', 299.00, 'USD', 'annual', true);
 
 -- ============================================================================
 -- SAMPLE CONTENTS
@@ -97,10 +97,10 @@ INSERT INTO memberships (id, name, slug, description, status) VALUES
 -- Membership prices
 INSERT INTO membership_prices (membership_id, name, amount, currency, billing_period, is_default) VALUES
     ('m1111111-1111-1111-1111-111111111111', 'Monthly', 49.00, 'USD', 'monthly', true),
-    ('m1111111-1111-1111-1111-111111111111', 'Yearly', 470.00, 'USD', 'yearly', false),
+    ('m1111111-1111-1111-1111-111111111111', 'Annual', 470.00, 'USD', 'annual', false),
     ('m1111111-1111-1111-1111-111111111111', 'Lifetime', 999.00, 'USD', 'lifetime', false),
     ('m2222222-2222-2222-2222-222222222222', 'Monthly', 99.00, 'USD', 'monthly', true),
-    ('m2222222-2222-2222-2222-222222222222', 'Yearly', 950.00, 'USD', 'yearly', false);
+    ('m2222222-2222-2222-2222-222222222222', 'Annual', 950.00, 'USD', 'annual', false);
 
 -- Membership products (what products are included)
 INSERT INTO membership_products (membership_id, product_id) VALUES
@@ -140,7 +140,7 @@ INSERT INTO user_memberships (
     user_id, membership_id, price_id, starts_at, expires_at, status
 ) VALUES
     ('33333333-3333-3333-3333-333333333333', 'm1111111-1111-1111-1111-111111111111',
-     (SELECT id FROM membership_prices WHERE membership_id = 'm1111111-1111-1111-1111-111111111111' AND billing_period = 'yearly'),
+     (SELECT id FROM membership_prices WHERE membership_id = 'm1111111-1111-1111-1111-111111111111' AND billing_period = 'annual'),
      NOW(), NOW() + INTERVAL '1 year', 'active');
 
 -- ============================================================================
